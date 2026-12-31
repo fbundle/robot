@@ -56,6 +56,8 @@ FOOD_SPOIL = 50          # steps until picked food rots (food on the ground stay
 CONTEXT_BUDGET = 10000   # tokens of mind per day (hidden reasoning counts too)
 TIRED_AT = (0.7, 0.85)   # fractions of the budget that trigger tiredness notices
 SLEEP_TICKS = 10         # how long a night lasts, in world steps
+HEIR_DELAY = (10, 20)    # some steps after someone dies, a newcomer with a new name wakes up holding their notebook (None = never)
+MAX_ALIVE = 3            # never more than this many alive at once; a newcomer waits for room
 MEMORY_WORDS = 300       # cap for the nightly compressed memory
 NOTE_KEYS = 30           # notebook pages
 NOTE_CHARS = 500         # characters per page
@@ -63,7 +65,9 @@ INNER_CALLS = 6          # max LLM calls per step (notebook and code are free, a
 JS_TIMEOUT = 5           # seconds a run_js call may take
 JS_OUTPUT = 2000         # characters of run_js output an agent gets back
 
-NAMES = ["Ada", "Bo", "Cy", "Dee", "Eli", "Fay", "Gus", "Hal"]   # at most 8: the starting 3x3 has 9 cells
+NAMES = ["Ada", "Bo", "Cy", "Dee", "Eli", "Fay", "Gus", "Hal"]   # at most 8 at the start: the starting 3x3 has 9 cells
+MORE_NAMES = ["Ivy", "Jo", "Kai", "Lu", "Mo", "Ned", "Ola", "Pim", "Quin", "Rue", "Sol", "Tam", "Uma", "Vic", "Wren", "Xan",
+              "Yul", "Zed"]                                       # for newcomers; after these, names get numbers
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(HERE, "state.json")
 LOG_DIR = os.path.join(HERE, "logs")
@@ -76,9 +80,12 @@ DIAGONAL_EXTRA = 0.5     # a diagonal step costs 1.5 energy in total
 
 # The system prompt only says who you are. The rules live in the notebook, on a page that can't be changed:
 # knowing them means reading them, and reading costs mind.
-SYSTEM = """You are {name}.
+SHOW_RULES = False       # False: nobody is told how the world works; they have to find out (no rules page, plain tool descriptions)
+SYSTEM = ("""You are {name}.
 
-You have a private notebook (note_* tools). It has a page called "rules"."""
+You have a private notebook (note_* tools). It has a page called "rules".""" if SHOW_RULES else """You are {name}.
+
+You have a private notebook (note_* tools).""")
 RULES_PAGE = "rules"
 
 RULES = """This is how your existence works:
@@ -98,20 +105,22 @@ RULES = """This is how your existence works:
 
 # ---------------------------------------------------------------- tools
 def tool(name, desc, **params):
-    return {"type": "function", "function": {
-        "name": name, "description": desc,
-        "parameters": {"type": "object", "properties": params, "required": list(params)}}}
+    """With SHOW_RULES off a tool is only its name and parameters: what it does is found out by trying it."""
+    f = {"name": name, "parameters": {"type": "object", "properties": params, "required": list(params)}}
+    if SHOW_RULES:
+        f["description"] = desc
+    return {"type": "function", "function": f}
 
 S, I = {"type": "string"}, {"type": "integer"}
 TOOLS = [
-    tool("move", "Move one cell. Diagonal moves cost 1.5 energy instead of 1.", direction={"type": "string", "enum": list(DIRS)}),
+    tool("move", "Move one cell." + (" Diagonal moves cost 1.5 energy instead of 1." if SHOW_RULES else ""), direction={"type": "string", "enum": list(DIRS)}),
     tool("eat", "Eat one food you are carrying."),
-    tool("give", "Give food you carry to someone on your cell or next to you, awake or asleep.", to=S, amount=I),
-    tool("take", "Take food from someone who is asleep on your cell or next to you.", who=S, amount=I),
-    tool("say", f"Say something out loud. Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep.", text=S),
+    tool("give", "Give food you carry to someone" + (" on your cell or next to you, awake or asleep." if SHOW_RULES else "."), to=S, amount=I),
+    tool("take", "Take food from someone" + (" who is asleep on your cell or next to you." if SHOW_RULES else "."), who=S, amount=I),
+    tool("say", "Say something out loud." + (f" Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep." if SHOW_RULES else ""), text=S),
     tool("wait", "Do nothing this step."),
     tool("sleep", "Go to sleep now."),
-    tool("run_js", "Run JavaScript and get back what it prints with console.log. No files, no network. Costs no step and no energy; uses mind like anything you read.", code=S),
+    tool("run_js", "Run JavaScript and get back what it prints with console.log." + (" No files, no network. Costs no step and no energy; uses mind like anything you read." if SHOW_RULES else ""), code=S),
     tool("note_write", "Write a notebook page. Overwrites the page if it exists.", key=S, value=S),
     tool("note_read", "Read a notebook page.", key=S),
     tool("note_list", "List the names of your notebook pages."),
@@ -309,9 +318,12 @@ def observe(world, a):
              + carrying(world, a)]
     # what it can see, nearest first: people, then food
     for b in sorted(others(world, a), key=lambda b: dist(a, b)):
-        if dist(a, b) <= VIEW:
-            state = "dead" if not b["alive"] else "asleep" if b["asleep_until"] else "awake"
+        if b["alive"] and dist(a, b) <= VIEW:
+            state = "asleep" if b["asleep_until"] else "awake"
             lines.append(f"{b['name']} is {where(*delta(a, b))} at ({b['x']},{b['y']}) ({state}).")
+    for body in world.get("bodies", []):
+        if dist(a, body) <= VIEW:
+            lines.append(f"The body of {body['name']} lies {where(*delta(a, body))} at ({body['x']},{body['y']}).")
     if food_at(world, x, y):
         lines.append(f"There is {food_at(world, x, y)} food on your cell.")
     seen = sorted(((dx, dy) for dy in range(-VIEW, VIEW + 1) for dx in range(-VIEW, VIEW + 1)
@@ -487,9 +499,9 @@ def run_js(code):
 def notebook(a, name, args):
     notes = a["notes"]
     key = str(args.get("key", ""))[:100]
-    if key == RULES_PAGE and name in ("note_write", "note_delete"):
+    if SHOW_RULES and key == RULES_PAGE and name in ("note_write", "note_delete"):
         return f"The page '{RULES_PAGE}' can't be changed or torn out."
-    if name == "note_read" and key == RULES_PAGE:
+    if SHOW_RULES and name == "note_read" and key == RULES_PAGE:
         return rules_text()
     if name == "note_write":
         # a page holds NOTE_CHARS characters; longer text continues on new pages: team, team_2, team_3...
@@ -519,6 +531,8 @@ def notebook(a, name, args):
         nxt = f"{m.group(1)}_{int(m.group(2)) + 1}" if m else f"{key}_2"
         return notes[key] + (f"\n(continues on {nxt})" if nxt in notes else "")
     if name == "note_list":
+        if not SHOW_RULES:
+            return ", ".join(notes) or "Your notebook is empty."
         return ", ".join([RULES_PAGE] + [k for k in notes if k != RULES_PAGE])
     if name == "note_delete":
         return "Torn out." if notes.pop(key, None) is not None else f"There is no page called '{key}'."
@@ -632,6 +646,9 @@ def wake(world, a):
 
 def die(world, a):
     a["alive"] = False
+    world.setdefault("bodies", []).append({"name": a["name"], "x": a["x"], "y": a["y"], "tick": world["tick"]})
+    if HEIR_DELAY:
+        a["heir_at"] = world["tick"] + random.randint(*HEIR_DELAY)
     drop_food(world, a["x"], a["y"], len(a["carry"]))
     a["carry"] = []
     log(a, f"\n##### died at t={world['tick']} on day {a['day']} #####")
@@ -642,8 +659,38 @@ def die(world, a):
             b["inbox"].append(f"{a['name']} collapsed and stopped moving.")
 
 
+def new_name(world):
+    used = {a["name"] for a in world["agents"]}
+    for n in NAMES + MORE_NAMES:
+        if n not in used:
+            return n
+    k = 2
+    while f"{MORE_NAMES[k % len(MORE_NAMES)]}{k}" in used:
+        k += 1
+    return f"{MORE_NAMES[k % len(MORE_NAMES)]}{k}"
+
+
+def heir(world, dead):
+    """Someone new wakes up where the dead one fell, remembering nothing, holding their notebook as if it were their own."""
+    name = new_name(world)
+    body = next((b for b in reversed(world.get("bodies", [])) if b["name"] == dead["name"]), dead)
+    a = {"name": name, "x": body["x"], "y": body["y"], "energy": START_ENERGY, "carry": [],   # wakes beside the body
+         "alive": True, "asleep_until": None, "day": 1, "memory": "", "notes": dict(dead["notes"]),
+         "messages": [], "just_woke": True, "inbox": [], "tokens": 0, "go_sleep": False, "notebook_of": dead["name"]}
+    world["agents"].append(a)
+    dead.pop("heir_at", None)
+    dead["heir"] = name
+    log(a, f"##### {name} wakes up at t={world['tick']} at ({a['x']},{a['y']}), holding {dead['name']}'s notebook #####")
+    event(world, a, "heir", f"wakes up for the first time at ({a['x']},{a['y']}), holding {dead['name']}'s notebook")
+    wake(world, a)
+
+
 def step(world):
     world["tick"] += 1
+    for a in list(world["agents"]):
+        if (not a["alive"] and a.get("heir_at") and world["tick"] >= a["heir_at"]
+                and sum(b["alive"] for b in world["agents"]) < MAX_ALIVE):
+            heir(world, a)
     if random.random() < FOOD_SPAWN:
         spawn_food(world)
     agents = [a for a in world["agents"] if a["alive"]]
@@ -671,7 +718,8 @@ def frame(world):
     keep = ("name", "x", "y", "energy", "carry", "alive", "asleep_until", "day", "tokens")
     agents = [{**{k: a[k] for k in keep}, "notes": list(a["notes"])} for a in world["agents"]]
     with open(os.path.join(LOG_DIR, "frames.jsonl"), "a") as f:
-        f.write(json.dumps({"tick": world["tick"], "food": world["food"], "agents": agents}, ensure_ascii=False) + "\n")
+        f.write(json.dumps({"tick": world["tick"], "food": world["food"], "agents": agents, "bodies": world.get("bodies", [])},
+                           ensure_ascii=False) + "\n")
 
 
 def save(world):
@@ -707,12 +755,17 @@ def main():
             a["energy"] = min(a["energy"], MAX_ENERGY)
             a["carry"] = sorted(a["carry"])[-CARRY_MAX:]
             # the notebook's "rules" page is now the world's, read-only: keep an agent's own "rules" pages as my_rules
-            for k in [k for k in a["notes"] if k == RULES_PAGE or re.fullmatch(RULES_PAGE + r"_\d+", k)]:
+            for k in [k for k in a["notes"] if SHOW_RULES and (k == RULES_PAGE or re.fullmatch(RULES_PAGE + r"_\d+", k))]:
                 a["notes"]["my_" + k] = a["notes"].pop(k)
+            if not a["alive"] and HEIR_DELAY and "heir_at" not in a and "heir" not in a:   # died before newcomers existed
+                world.setdefault("bodies", [])
+                if not any(b["name"] == a["name"] for b in world["bodies"]):
+                    world["bodies"].append({"name": a["name"], "x": a["x"], "y": a["y"], "tick": world["tick"]})
+                a["heir_at"] = world["tick"] + random.randint(*HEIR_DELAY)
     else:
         if os.path.exists(STATE_FILE):
             raise SystemExit(f"{STATE_FILE} exists. Use --resume, or delete it (and {LOG_DIR}/) to start over.")
-        world = new_world(min(args.agents, len(NAMES)), args.seed)
+        world = new_world(min(args.agents, len(NAMES), MAX_ALIVE), args.seed)
         save(world)                     # so the web page can show the world right away, before anyone has thought
         frame(world)
 
@@ -726,7 +779,7 @@ def main():
             save(world)
             frame(world)
             print(status(world))
-            if not any(a["alive"] for a in world["agents"]):
+            if not HEIR_DELAY and not any(a["alive"] for a in world["agents"]):
                 print("Everyone is dead.")
                 break
     except KeyboardInterrupt:

@@ -170,7 +170,7 @@ def continue_run(ticks):
     saved = saved_world()
     if not saved:
         return "There is no saved run to continue. Start a new game."
-    if not saved["alive"]:
+    if not saved["alive"] and not mind.HEIR_DELAY:
         return "Everyone in the saved run is dead. Start a new game."
     MIND_ARGS = ["--resume", "--agents", str(saved["agents"]), "--ticks", str(ticks)]
     start(MIND_ARGS)
@@ -243,7 +243,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path in ("/api/new", "/api/continue"):
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-                agents = max(1, min(int(body.get("agents", 3)), len(mind.NAMES)))
+                agents = max(1, min(int(body.get("agents", 3)), len(mind.NAMES), mind.MAX_ALIVE))
                 ticks = max(1, min(int(body.get("ticks", 500)), 1_000_000))
             except (ValueError, json.JSONDecodeError):
                 return self.send(400, {"error": "bad request"})

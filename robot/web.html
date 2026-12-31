@@ -50,7 +50,10 @@
   .agent { --c: var(--gold); display: grid; grid-template-columns: 30px 1fr auto; gap: 4px 10px; align-items: center; padding: 7px 10px;
            border-radius: 10px; background: var(--panel); border: 1px solid var(--line); cursor: pointer; }
   .agent.sel { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); }
-  .agent.dead { opacity: .45; }
+  .agent.dead { opacity: .55; }
+  .agent.small { padding: 4px 10px; }
+  .agent.small .dot { grid-row: auto; width: 22px; height: 22px; }
+  .agent.small .dot img { width: 18px; height: 18px; }
   .agent .dot { grid-row: span 2; width: 32px; height: 32px; border-radius: 8px; background: color-mix(in srgb, var(--c) 22%, #fff); display: grid; place-items: center; }
   .agent .dot img { width: 28px; height: 28px; image-rendering: pixelated; }
   .agent .nm { font-weight: 600; }
@@ -80,6 +83,7 @@
   .ev.sleep { background: rgba(91, 127, 214, .08); border-radius: 0 8px 8px 0; padding: 6px 10px; }
   .ev.sleep .t { font-style: italic; }
   .ev.die { border-left-color: var(--danger); color: var(--danger); font-weight: 600; }
+  .ev.heir { border-left-color: #8a63d2; color: #6b4fb8; font-weight: 600; background: rgba(138, 99, 210, .08); border-radius: 0 8px 8px 0; padding: 5px 10px; }
   .ev .t { white-space: pre-wrap; word-break: break-word; }
   .ev details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ev details[open] summary { white-space: normal; }
@@ -136,7 +140,7 @@
       <button data-mode="agent" title="Follow the selected agent (click an agent first)">👤<span id="camAgent">Agent</span></button>
     </div>
     <div id="hover"></div>
-    <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = dead</span></div>
+    <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = where someone died</span></div>
     <div id="empty">No world yet.<br><br>Press <b>New game</b> to start one.</div>
   </section>
   <aside>
@@ -158,7 +162,7 @@
   <div class="modal">
     <h2>New game</h2>
     <p>Stops the current run if there is one, deletes it, and starts a fresh world.</p>
-    <label>Agents <input type="number" id="newAgents" min="1" max="8" value="3"></label>
+    <label>Agents <input type="number" id="newAgents" min="1" max="3" value="3"></label>
     <label>Steps <input type="number" id="newTicks" min="1" value="500"></label>
     <label style="justify-content:flex-start;color:var(--muted)"><input type="checkbox" id="newKeep" style="width:auto"> Keep a copy of the current run in <code>robot/runs/</code></label>
     <div class="actions"><button id="newCancel">Cancel</button><button class="primary" id="newGo">Start</button></div>
@@ -199,6 +203,7 @@ const inFeed = e => {
   if (showAll) return !sel || e.agent === sel;
   const d = deal(e);
   if (d) return !sel || e.agent === sel || d.other === sel;
+  if (e.kind === 'die' || e.kind === 'heir') return !sel || e.agent === sel;
   if (sayText(e) === null || !heardBy(e).length) return false;
   return !sel || e.agent === sel || heardBy(e).some(n => n.replace(' (asleep)', '') === sel);
 };
@@ -256,7 +261,7 @@ function addEvents(list) {
   for (const e of list) {
     events.push(e);
     const text = sayText(e);
-    if (text) {
+    if (text && loaded) {                      // only live lines (or replayed ones), not the history loaded with the page
       bubbles[e.agent] = {text, heard: heardBy(e).length > 0, until: performance.now() + Math.max(5000, text.length * 80)};
     }
     if (inFeed(e)) { feed.querySelector(':scope > p.muted')?.remove(); e.el = renderEvent(e); feed.appendChild(e.el); }
@@ -315,21 +320,25 @@ function renderHeader(s) {
   else if (r.launched && r.exit !== 0 && r.exit !== null) { pill.textContent = 'stopped: ' + (r.last || 'exit ' + r.exit); pill.className = 'pill'; }
   else { pill.textContent = r.saved ? `waiting · saved at step ${r.saved.tick}` : 'waiting'; pill.className = 'pill'; }
   $('#stopBtn').style.display = running ? '' : 'none';
-  $('#contBtn').style.display = !running && !r.elsewhere && r.saved && r.saved.alive ? '' : 'none';
+  $('#contBtn').style.display = !running && !r.elsewhere && r.saved ? '' : 'none';   // the dead come back, so any save can go on
 }
 
 function renderAgents() {
   if (!world) return;
   renderCamBar();
   const box = $('#agents');
-  box.innerHTML = world.agents.map((a, i) => {
+  const order = world.agents.map((a, i) => [a, i]).sort((u, v) => v[0].alive - u[0].alive);   // the living first
+  box.innerHTML = order.map(([a, i]) => {
+    if (!a.alive) return `<div class="agent dead small ${sel === a.name ? 'sel' : ''}" data-name="${esc(a.name)}" style="--c:${color(i)}">
+      <div class="dot"><img src="${avatar(a, i)}" alt=""></div><div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">died day ${a.day}${a.notebook_of ? ` · had ${esc(a.notebook_of)}'s notebook` : ''}</span></div>
+      <div class="st">${a.heir ? `notebook → ${esc(a.heir)}` : a.heir_at ? 'notebook waiting' : ''}</div></div>`;
     const e = Math.max(0, a.energy), pct = Math.min(100, 100 * e / cfg.MAX_ENERGY);
     const mind = Math.max(0, Math.round(100 * (1 - a.tokens / cfg.CONTEXT_BUDGET)));   // left today, as the agent sees it
-    const state = !a.alive ? 'dead' : a.asleep_until ? 'asleep' : 'awake';
+    const state = !a.alive ? (a.heir ? `dead · notebook went to ${a.heir}` : a.heir_at ? 'dead · notebook waiting' : 'dead') : a.asleep_until ? 'asleep' : 'awake';
     const rots = a.rots_in && a.rots_in.length ? ` (rots in ${a.rots_in.join(', ')})` : '';
     return `<div class="agent ${a.alive ? '' : 'dead'} ${sel === a.name ? 'sel' : ''}" data-name="${esc(a.name)}" style="--c:${color(i)}">
       <div class="dot"><img src="${avatar(a, i)}" alt=""></div>
-      <div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">(${a.x}, ${a.y})</span></div>
+      <div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">(${a.x}, ${a.y})${a.notebook_of ? ` · ${esc(a.notebook_of)}'s notebook` : ''}</span></div>
       <div class="st">day ${a.day} · ${state}</div>
       <div class="bars">
         <span style="width:62px">${+e.toFixed(1)}/${cfg.MAX_ENERGY}</span><div class="bar ${pct < 33 ? 'low' : ''}"><i style="width:${pct}%"></i></div>
@@ -608,12 +617,17 @@ function draw(now) {
     world.agents.forEach(a => { if (a.alive) (here[a.x + ',' + a.y] ||= []).push(a.name); });
     const order = world.agents.map((a, i) => [a, i]).sort((u, v) => wy(pos[u[0].name].dy) - wy(pos[v[0].name].dy));
     const S = Math.max(cs * 1.2, 22), tags = [];
+    for (const body of world.bodies || []) {          // where someone died: a gravestone with their name
+      const gx = (wx(body.x) + .5) * cs, gf = (wy(body.y) + .95) * cs;
+      ctx.drawImage(sprite('grave'), gx - S / 2, gf - S, S, S);
+      label(body.name, gx, gf + 2, '#55524b');
+    }
     for (const [a, i] of order) {
+      if (!a.alive) continue;
       const p = pos[a.name], mates = here[a.x + ',' + a.y] || [a.name];
       const off = mates.length > 1 ? (mates.indexOf(a.name) - (mates.length - 1) / 2) * S * .62 : 0;
       const cx = (wx(p.dx) + .5) * cs + off, feet = (wy(p.dy) + .95) * cs;
       tags.push([a, i, cx, feet]);
-      if (!a.alive) { ctx.drawImage(sprite('grave'), cx - S / 2, feet - S, S, S); continue; }
       const walking = p.t && performance.now() - p.t < 350, asleep = !!a.asleep_until;
       const bob = walking && Math.floor(now / 110) % 2 ? -S / 16 : 0;
       ctx.fillStyle = 'rgba(0,0,0,.2)';
@@ -635,8 +649,8 @@ function draw(now) {
       }
     }
     for (const [a, i, cx, feet] of tags) {
-      label(a.name, cx, feet + 2, a.alive ? color(i) : '#55524b');
-      if (sel === a.name && a.alive) {            // a bouncing marker over the selected agent
+      label(a.name, cx, feet + 2, color(i));
+      if (sel === a.name) {            // a bouncing marker over the selected agent
         const ty = feet - S - 4 - Math.abs(Math.sin(now / 260)) * 5, tw = Math.max(6, S * .2);
         ctx.fillStyle = color(i); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(cx - tw, ty - tw * 1.1); ctx.lineTo(cx + tw, ty - tw * 1.1); ctx.lineTo(cx, ty); ctx.closePath(); ctx.fill(); ctx.stroke();
