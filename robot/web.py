@@ -76,6 +76,41 @@ def world_state():
     return w
 
 
+def read_frames():
+    """Every step recorded so far, shaped like world_state(), for the replay."""
+    frames = []
+    try:
+        with open(os.path.join(mind.LOG_DIR, "frames.jsonl")) as f:
+            for line in f:
+                try:
+                    w = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                for a in w["agents"]:
+                    c = a["carry"]
+                    a["rots_in"] = sorted(mind.FOOD_SPOIL - (w["tick"] - t) for t in c)
+                    a["carry"] = len(c)
+                    a["notes"] = {k: "" for k in a["notes"]}
+                frames.append(w)
+    except OSError:
+        pass
+    return frames
+
+
+def all_events():
+    events = []
+    try:
+        with open(EVENTS) as f:
+            for line in f:
+                try:
+                    events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+    except OSError:
+        pass
+    return events
+
+
 def read_events(offset):
     """Whole lines of events.jsonl from a byte offset."""
     try:
@@ -200,6 +235,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "world": world_state(), "events": events, "offset": offset, "reset": reset, "run": run_status(),
                 "config": dict(W=mind.W, H=mind.H, VIEW=mind.VIEW, HEAR=mind.HEAR, MAX_ENERGY=mind.MAX_ENERGY, CARRY_MAX=mind.CARRY_MAX,
                                CONTEXT_BUDGET=mind.CONTEXT_BUDGET, NOTE_KEYS=mind.NOTE_KEYS, FOOD_SPOIL=mind.FOOD_SPOIL)})
+        if url.path == "/api/replay":
+            return self.send(200, {"frames": read_frames(), "events": all_events()})
         self.send(404, {"error": "not found"})
 
     def do_POST(self):

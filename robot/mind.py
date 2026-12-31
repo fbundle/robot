@@ -82,7 +82,7 @@ You have a private notebook (note_* tools). It has a page called "rules"."""
 RULES_PAGE = "rules"
 
 RULES = """This is how your existence works:
-- You live in a 2D world of {W}x{H} cells. Other beings live here too.
+- You live in a 2D world of {W}x{H} cells that wraps around: walk off one side and you come back on the opposite side, so it has no edges or corners. Other beings live here too.
 - A step spent moving costs {MOVE_COST} energy ({MOVE_COST_DIAG} diagonally). A step spent not moving (waiting, talking, eating, sleeping...) costs {STILL_COST}. At 0 energy you die, permanently.
 - Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food appears on the ground. At the end of each step, if you are awake on a cell with food, you pick it up automatically, as much as you can carry (at most {CARRY_MAX}). If several are on the cell, the food is dealt out like cards: one each in a random order, round after round, so everyone gets as equal a share as possible; leftovers go at random. You can give food to others. Food rots {FOOD_SPOIL} steps after you pick it up; on the ground it stays fresh.
 - You can see {VIEW} cells in every direction. Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
@@ -272,8 +272,19 @@ def drop_food(world, x, y, n):
         world["food"][k] = world["food"].get(k, 0) + n
 
 
+def wrap(d, size):
+    """The shortest way across a world that wraps around: -size/2 < d <= size/2."""
+    d %= size
+    return d - size if d > size // 2 else d
+
+
+def delta(a, b):
+    return wrap(b["x"] - a["x"], W), wrap(b["y"] - a["y"], H)
+
+
 def dist(a, b):
-    return max(abs(a["x"] - b["x"]), abs(a["y"] - b["y"]))
+    dx, dy = delta(a, b)
+    return max(abs(dx), abs(dy))
 
 
 def others(world, a):
@@ -296,23 +307,21 @@ def observe(world, a):
 
     lines = [f"Step {world['tick']}. You are at ({x},{y}). Energy {a['energy']:g}/{MAX_ENERGY}. Mind {mind_left(a)}%. "
              + carrying(world, a)]
-    # what it can see, nearest first: people, then food, then any edge of the world
+    # what it can see, nearest first: people, then food
     for b in sorted(others(world, a), key=lambda b: dist(a, b)):
         if dist(a, b) <= VIEW:
             state = "dead" if not b["alive"] else "asleep" if b["asleep_until"] else "awake"
-            lines.append(f"{b['name']} is {where(b['x'] - x, b['y'] - y)} at ({b['x']},{b['y']}) ({state}).")
+            lines.append(f"{b['name']} is {where(*delta(a, b))} at ({b['x']},{b['y']}) ({state}).")
     if food_at(world, x, y):
         lines.append(f"There is {food_at(world, x, y)} food on your cell.")
-    seen = sorted(((xx, yy) for yy in range(y - VIEW, y + VIEW + 1) for xx in range(x - VIEW, x + VIEW + 1)
-                   if (xx, yy) != (x, y) and 0 <= xx < W and 0 <= yy < H and food_at(world, xx, yy)),
-                  key=lambda p: max(abs(p[0] - x), abs(p[1] - y)))
-    for xx, yy in seen:
-        lines.append(f"{food_at(world, xx, yy)} food at ({xx},{yy}): {where(xx - x, yy - y)} of you.")
+    seen = sorted(((dx, dy) for dy in range(-VIEW, VIEW + 1) for dx in range(-VIEW, VIEW + 1)
+                   if (dx, dy) != (0, 0) and food_at(world, (x + dx) % W, (y + dy) % H)),
+                  key=lambda p: max(abs(p[0]), abs(p[1])))
+    for dx, dy in seen:
+        xx, yy = (x + dx) % W, (y + dy) % H
+        lines.append(f"{food_at(world, xx, yy)} food at ({xx},{yy}): {where(dx, dy)} of you.")
     if not seen and not food_at(world, x, y):
         lines.append(f"You see no food within {VIEW} cells.")
-    for d, edge in ((x, "west"), (W - 1 - x, "east"), (y, "north"), (H - 1 - y, "south")):
-        if d < VIEW:
-            lines.append(f"The edge of the world is {d + 1} cells to the {edge}." if d else f"You are at the {edge} edge of the world.")
     if a["inbox"]:
         lines.append("")
         lines.extend(a["inbox"])
@@ -347,9 +356,7 @@ def act(world, a, name, args):
         d = DIRS.get(str(args.get("direction", "")).lower())
         if not d:
             return "Unknown direction. Use north, south, east, west, northeast, northwest, southeast or southwest."
-        nx, ny = a["x"] + d[0], a["y"] + d[1]
-        if not (0 <= nx < W and 0 <= ny < H):
-            return "You can't go that way. It's the edge of the world."
+        nx, ny = (a["x"] + d[0]) % W, (a["y"] + d[1]) % H
         a["x"], a["y"] = nx, ny
         a["moved"] = True
         if d[0] and d[1]:
@@ -649,12 +656,22 @@ def step(world):
         turn(world, a)
         if a["go_sleep"] or a["tokens"] >= CONTEXT_BUDGET:
             fall_asleep(world, a)
+        save(world)                     # the web page sees each agent's move as it happens, not only at the end of the step
     deal_food(world)
     for a in agents:
         rot(world, a)
         a["energy"] -= MOVE_COST if a.pop("moved", False) else STILL_COST
         if a["energy"] <= 0:
             die(world, a)
+
+
+def frame(world):
+    """One line per step in logs/frames.jsonl: where everyone is and what's on the ground, for the web page's replay."""
+    os.makedirs(LOG_DIR, exist_ok=True)
+    keep = ("name", "x", "y", "energy", "carry", "alive", "asleep_until", "day", "tokens")
+    agents = [{**{k: a[k] for k in keep}, "notes": list(a["notes"])} for a in world["agents"]]
+    with open(os.path.join(LOG_DIR, "frames.jsonl"), "a") as f:
+        f.write(json.dumps({"tick": world["tick"], "food": world["food"], "agents": agents}, ensure_ascii=False) + "\n")
 
 
 def save(world):
@@ -696,6 +713,8 @@ def main():
         if os.path.exists(STATE_FILE):
             raise SystemExit(f"{STATE_FILE} exists. Use --resume, or delete it (and {LOG_DIR}/) to start over.")
         world = new_world(min(args.agents, len(NAMES)), args.seed)
+        save(world)                     # so the web page can show the world right away, before anyone has thought
+        frame(world)
 
     # Ctrl+C and kill both mean: save and stop (even if this process started with SIGINT ignored)
     signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -705,6 +724,7 @@ def main():
         for _ in range(args.ticks):
             step(world)
             save(world)
+            frame(world)
             print(status(world))
             if not any(a["alive"] for a in world["agents"]):
                 print("Everyone is dead.")
