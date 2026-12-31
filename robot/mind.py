@@ -84,7 +84,7 @@ RULES_PAGE = "rules"
 RULES = """This is how your existence works:
 - You live in a 2D world of {W}x{H} cells. Other beings live here too.
 - A step spent moving costs {MOVE_COST} energy ({MOVE_COST_DIAG} diagonally). A step spent not moving (waiting, talking, eating, sleeping...) costs {STILL_COST}. At 0 energy you die, permanently.
-- Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food appears on the ground. When you step onto food you pick it up automatically, as much as you can carry (at most {CARRY_MAX}). You can give food to others. Food rots {FOOD_SPOIL} steps after you pick it up; on the ground it stays fresh.
+- Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food appears on the ground. At the end of each step, if you are awake on a cell with food, you pick it up automatically, as much as you can carry (at most {CARRY_MAX}). If several are on the cell, the food is dealt out like cards: one each in a random order, round after round, so everyone gets as equal a share as possible; leftovers go at random. You can give food to others. Food rots {FOOD_SPOIL} steps after you pick it up; on the ground it stays fresh.
 - You can see {VIEW} cells in every direction. Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
 - Each step you take exactly one action: move, eat, give, take, say, wait, or sleep.
 - Someone who is asleep can't act, hear or see, but things can still be done to them: you can give food to a sleeping person on your cell or next to you, or take food from them. Others can do the same to you while you sleep.
@@ -235,17 +235,35 @@ def take_food(world, x, y):
         del world["food"][k]
 
 
-def auto_pick(world, a):
-    """Pick up the food on the agent's cell, as much as it can carry. Returns a sentence, or ""."""
-    n = min(food_at(world, a["x"], a["y"]), CARRY_MAX - len(a["carry"]))
-    for _ in range(n):
-        take_food(world, a["x"], a["y"])
-        a["carry"].append(world["tick"])
-    if n:
-        return f" You picked up {n} food. {carrying(world, a)}"
-    if food_at(world, a["x"], a["y"]):
-        return f" There is food here, but your hands are full ({CARRY_MAX})."
-    return ""
+def deal_food(world):
+    """At the end of a step, everyone awake on a cell with food picks it up. Several on one cell share it
+    like dealing cards: one each in a random order, round after round, so the split is as even as possible."""
+    cells = {}
+    for a in world["agents"]:
+        if a["alive"] and not a["asleep_until"] and food_at(world, a["x"], a["y"]):
+            cells.setdefault((a["x"], a["y"]), []).append(a)
+    for (x, y), group in cells.items():
+        random.shuffle(group)
+        got = {a["name"]: 0 for a in group}
+        while food_at(world, x, y):
+            room = [a for a in group if len(a["carry"]) < CARRY_MAX]
+            if not room:
+                break
+            for a in room:
+                if not food_at(world, x, y):
+                    break
+                take_food(world, x, y)
+                a["carry"].append(world["tick"])
+                got[a["name"]] += 1
+        for a in group:
+            n, mates = got[a["name"]], [b["name"] for b in group if b is not a]
+            shared = f" The food here was shared out with {', '.join(mates)}: one each in turn, any extra going at random." if mates else ""
+            if n:
+                a["inbox"].append(f"You picked up {n} food.{shared} {carrying(world, a)}")
+            elif food_at(world, x, y):
+                a["inbox"].append(f"There is food here, but your hands are full ({CARRY_MAX}).")
+            elif mates:
+                a["inbox"].append(f"The food here was shared out with {', '.join(mates)}, and none was left for you.")
 
 
 def drop_food(world, x, y, n):
@@ -336,7 +354,8 @@ def act(world, a, name, args):
         a["moved"] = True
         if d[0] and d[1]:
             a["energy"] -= DIAGONAL_EXTRA
-        return f"You moved {args['direction']}." + auto_pick(world, a)
+        here = food_at(world, nx, ny)
+        return f"You moved {args['direction']}." + (f" There is {here} food here." if here else "")
     if name == "eat":
         if not a["carry"]:
             return "You aren't carrying any food."
@@ -627,12 +646,10 @@ def step(world):
             if world["tick"] < a["asleep_until"]:
                 continue
             wake(world, a)
-        got = auto_pick(world, a)        # food that appeared under it, or room freed by eating
-        if got.startswith(" You picked"):
-            a["inbox"].append(got.strip())
         turn(world, a)
         if a["go_sleep"] or a["tokens"] >= CONTEXT_BUDGET:
             fall_asleep(world, a)
+    deal_food(world)
     for a in agents:
         rot(world, a)
         a["energy"] -= MOVE_COST if a.pop("moved", False) else STILL_COST
