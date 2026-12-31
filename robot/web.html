@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agents that forget</title>
+<style>
+  :root {
+    --bg: #0f1113; --panel: #171a1d; --panel2: #1e2226; --line: #2a2f35; --text: #e6e3dc; --muted: #8b9097;
+    --food: #79c788; --danger: #e0645f; --gold: #d9b36c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  h1 { font: 600 17px/1 Georgia, serif; margin: 0 6px 0 0; letter-spacing: .02em; }
+  .stat { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .stat b { color: var(--text); font-weight: 600; }
+  .pill { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+  .pill.live { color: var(--food); border-color: color-mix(in srgb, var(--food) 50%, transparent); }
+  .spacer { flex: 1; }
+  button, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 4px 11px; cursor: pointer; }
+  button:hover { border-color: var(--gold); }
+  button.on { border-color: var(--gold); color: var(--gold); }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 430px; min-height: 0; }
+  #mapWrap { position: relative; min-height: 0; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  #hover { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #legend { position: absolute; right: 12px; bottom: 10px; color: var(--muted); font-size: 12px; pointer-events: none; display: flex; gap: 14px; }
+  #legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 40px; }
+
+  aside { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  #agents { padding: 10px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--line); max-height: 45%; overflow: auto; }
+  .agent { --c: var(--gold); display: grid; grid-template-columns: 30px 1fr auto; gap: 4px 10px; align-items: center; padding: 7px 10px;
+           border-radius: 10px; background: var(--panel); border: 1px solid var(--line); cursor: pointer; }
+  .agent.sel { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); }
+  .agent.dead { opacity: .45; }
+  .agent .dot { grid-row: span 2; width: 28px; height: 28px; border-radius: 50%; background: var(--c); color: #111; font-weight: 700; display: grid; place-items: center; }
+  .agent .nm { font-weight: 600; }
+  .agent .st { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; }
+  .bars { display: flex; gap: 8px; align-items: center; grid-column: 2 / 4; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--panel2); overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--food); border-radius: 3px; transition: width .4s; }
+  .bar.low > i { background: var(--danger); }
+  .bar.mind > i { background: #8aa4e8; }
+  .tabs { display: flex; gap: 4px; padding: 8px 10px 0; border-bottom: 1px solid var(--line); }
+  .tab { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 10px; color: var(--muted); }
+  .tab.on { color: var(--text); border-bottom-color: var(--gold); }
+  .tabs .spacer { flex: 1; }
+  #feed, #mind { flex: 1; overflow: auto; padding: 10px 14px 18px; }
+  #mind { display: none; }
+  .ev { --c: var(--gold); padding: 3px 0 3px 10px; border-left: 2px solid var(--c); margin: 4px 0; }
+  .ev .h { font-size: 11.5px; color: var(--muted); }
+  .ev .h b { color: var(--c); font-weight: 600; }
+  .ev.say { background: color-mix(in srgb, var(--c) 9%, transparent); border-radius: 0 8px 8px 0; padding: 5px 10px; }
+  .ev.say .t { font-size: 14.5px; }
+  .ev.deal .t b { font-weight: 600; }
+  .ev.deal.give { background: rgba(121, 199, 136, .08); border-radius: 0 8px 8px 0; padding: 5px 10px; }
+  .ev.deal.take { background: rgba(224, 100, 95, .1); border-left-color: var(--danger); border-radius: 0 8px 8px 0; padding: 5px 10px; }
+  .ev.say.now { box-shadow: inset 0 0 0 1px var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); }
+  .ev.reasoning .t, .ev.idle .t { color: var(--muted); font-size: 12.5px; }
+  .ev.note .t { color: #c7b6ee; }
+  .ev.sleep { background: rgba(138, 164, 232, .08); border-radius: 0 8px 8px 0; padding: 6px 10px; }
+  .ev.sleep .t { font-style: italic; }
+  .ev.die { border-left-color: var(--danger); color: var(--danger); font-weight: 600; }
+  .ev .t { white-space: pre-wrap; word-break: break-word; }
+  .ev details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ev details[open] summary { white-space: normal; }
+  body.noreason .ev.reasoning { display: none; }
+  #mind h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 14px 0 6px; font-weight: 600; }
+  #mind .memory { white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .page { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 6px 0; background: var(--panel); }
+  .page b { color: #c7b6ee; font-weight: 600; display: block; font-size: 12.5px; }
+  .page div { white-space: pre-wrap; }
+  .muted { color: var(--muted); }
+  .overlay { position: fixed; inset: 0; background: rgba(4, 5, 6, .7); display: none; place-items: center; z-index: 10; }
+  .overlay.on { display: grid; }
+  .modal { width: min(440px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+  .modal h2 { margin: 0; font: 600 20px Georgia, serif; }
+  .modal p { margin: 0; color: var(--muted); }
+  .modal label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .modal input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; width: 110px; }
+  .modal .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  button.primary { background: var(--gold); border-color: var(--gold); color: #17130b; font-weight: 600; }
+  #notice { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); padding: 7px 14px; border-radius: 999px; display: none; z-index: 11; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: 55vh 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>agents that forget</h1>
+  <span class="stat">step <b id="tick">-</b></span>
+  <span class="stat">food <b id="food">-</b></span>
+  <span class="stat" id="model"></span>
+  <span class="pill" id="run">waiting</span>
+  <span class="spacer"></span>
+  <button id="contBtn" style="display:none" title="Continue the saved run with the current code">Continue</button>
+  <button id="stopBtn" style="display:none" title="Stop mind.py (the run is saved)">Stop</button>
+  <button id="newBtn" title="Start over with a fresh world">New game</button>
+  <button id="voiceBtn" title="Read aloud what agents say to each other">Voice off</button>
+  <button id="reasonBtn" class="on" title="Show hidden reasoning">Reasoning on</button>
+  <button id="followBtn" class="on" title="Keep the selected agent in view">Follow</button>
+</header>
+<main>
+  <section id="mapWrap">
+    <canvas id="map"></canvas>
+    <div id="hover"></div>
+    <div id="legend"><span><i style="background:var(--food)"></i>food</span><span>dim = asleep</span><span>× = dead</span><span>scroll to zoom</span></div>
+    <div id="empty">No world yet.<br><br>Press <b>New game</b> to start one.</div>
+  </section>
+  <aside>
+    <div id="agents"></div>
+    <div class="tabs">
+      <button class="tab on" data-tab="feed">Feed</button>
+      <button class="tab" data-tab="mind">Mind</button>
+      <span class="spacer"></span>
+      <label class="muted" style="align-self:center;font-size:12px;margin-right:12px;cursor:pointer" title="Also show lines nobody heard, moves, notebook use, reasoning, sleep and so on">
+        <input type="checkbox" id="allEvents" style="vertical-align:-2px"> Everything</label>
+      <span class="muted" id="feedWho" style="align-self:center;font-size:12px">everyone</span>
+    </div>
+    <div id="feed"></div>
+    <div id="mind"></div>
+  </aside>
+</main>
+
+<div class="overlay" id="newDialog">
+  <div class="modal">
+    <h2>New game</h2>
+    <p>Stops the current run if there is one, deletes it, and starts a fresh world.</p>
+    <label>Agents <input type="number" id="newAgents" min="1" max="8" value="3"></label>
+    <label>Steps <input type="number" id="newTicks" min="1" value="500"></label>
+    <label style="justify-content:flex-start;color:var(--muted)"><input type="checkbox" id="newKeep" style="width:auto"> Keep a copy of the current run in <code>robot/runs/</code></label>
+    <div class="actions"><button id="newCancel">Cancel</button><button class="primary" id="newGo">Start</button></div>
+  </div>
+</div>
+<div id="notice"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const canvas = $('#map'), ctx = canvas.getContext('2d');
+let cfg = null, world = null, offset = 0, events = [], sel = null, tab = 'feed';
+let zoom = 1, follow = true, voiceOn = new URLSearchParams(location.search).get('voice') === '1', loaded = false;   // off unless ?voice=1
+const pos = {};          // name -> {x, y, fx, fy, t}: drawn positions, eased between polls
+const trails = {};       // name -> [[x, y], ...]
+const bubbles = {};      // name -> {text, until}
+
+const color = i => `hsl(${(i * 137.5 + 40) % 360} 62% 64%)`;
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const idx = name => world ? world.agents.findIndex(a => a.name === name) : 0;
+let showAll = false;
+// the feed shows what agents say to each other; everything else is on the map (or behind "Everything")
+// only what was communicated: lines someone heard (a selected agent's feed also shows what was said to it)
+const heardBy = e => {
+  const awake = e.text.match(/→ You said it\. ([^.]+) heard you\./);
+  const asleep = e.text.match(/ ([^.]+?) (?:is|are) asleep and will find it on waking\./);
+  return [...(awake && awake[1] !== 'No one' ? awake[1].split(', ') : []),     // "No one heard you." is not a listener
+          ...(asleep ? asleep[1].split(', ').map(n => n + ' (asleep)') : [])];
+};
+// food changing hands: give(...) and take(...) that worked
+const deal = e => {
+  if (e.kind !== 'act') return null;
+  const m = e.text.match(/^(give|take)\(("[^"]*"), (\d+)\) → You (gave|took) (\d+) food/);
+  if (!m) return null;
+  try { return {kind: m[1], other: JSON.parse(m[2]), n: +m[5]}; } catch { return null; }
+};
+const inFeed = e => {
+  if (showAll) return !sel || e.agent === sel;
+  const d = deal(e);
+  if (d) return !sel || e.agent === sel || d.other === sel;
+  if (sayText(e) === null || !heardBy(e).length) return false;
+  return !sel || e.agent === sel || heardBy(e).some(n => n.replace(' (asleep)', '') === sel);
+};
+
+// ------------------------------------------------------------ data
+async function poll() {
+  try {
+    const s = await (await fetch('/api/state?offset=' + offset)).json();
+    cfg = s.config;
+    if (s.reset) { events = []; $('#feed').innerHTML = ''; for (const k in trails) delete trails[k]; }
+    offset = s.offset;
+    if (s.world) {
+      world = s.world;
+      $('#empty').style.display = 'none';
+      for (const a of world.agents) {
+        const p = pos[a.name];
+        if (!p) pos[a.name] = {x: a.x, y: a.y, fx: a.x, fy: a.y};
+        else if (p.x !== a.x || p.y !== a.y) {
+          (trails[a.name] ||= []).push([p.x, p.y]);
+          if (trails[a.name].length > 80) trails[a.name].shift();
+          p.fx = p.dx ?? p.x; p.fy = p.dy ?? p.y; p.x = a.x; p.y = a.y; p.t = performance.now();
+        }
+      }
+    }
+    addEvents(s.events);
+    loaded = true;
+    renderHeader(s);
+    renderAgents();
+    if (tab === 'mind') renderMind();
+  } catch (e) {
+    $('#run').textContent = 'lost connection'; $('#run').className = 'pill';
+  }
+  setTimeout(poll, 500);
+}
+
+function sayText(e) {
+  if (e.kind !== 'act') return null;
+  const m = e.text.match(/^say\((".*")\) →/);
+  if (!m) return null;
+  try { return JSON.parse(m[1]); } catch { return null; }
+}
+
+function addEvents(list) {
+  if (!list.length) return;
+  const feed = $('#feed');
+  const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  for (const e of list) {
+    events.push(e);
+    const text = sayText(e);
+    if (text) {
+      bubbles[e.agent] = {text, until: performance.now() + Math.max(5000, text.length * 80)};
+    }
+    if (inFeed(e)) { feed.querySelector(':scope > p.muted')?.remove(); e.el = renderEvent(e); feed.appendChild(e.el); }
+    // read aloud what was communicated, as it happens (not the history loaded when the page opens)
+    if (text && loaded && voiceOn && heardBy(e).length) speak(e, text);
+  }
+  if (events.length > 6000) events = events.slice(-5000);
+  while (feed.children.length > 700) feed.firstChild.remove();
+  if (atBottom) feed.scrollTop = feed.scrollHeight;
+}
+
+function renderEvent(e) {
+  const div = document.createElement('div');
+  const said = sayText(e), d = deal(e);
+  div.className = 'ev ' + (said ? 'say' : d ? 'deal ' + d.kind : e.kind);
+  div.style.setProperty('--c', color(idx(e.agent)));
+  const head = `<div class="h"><b>${esc(e.agent)}</b> · step ${e.t}</div>`;
+  if (d) {
+    div.innerHTML = `<div class="h"><b>${esc(e.agent)}</b> · step ${e.t}</div><div class="t">${d.kind === 'give'
+      ? `gave ${d.n} food to <b>${esc(d.other)}</b>`
+      : `took ${d.n} food from <b>${esc(d.other)}</b> while ${esc(d.other)} slept`}</div>`;
+  } else if (said) {
+    const to = heardBy(e);
+    div.innerHTML = `<div class="h"><b>${esc(e.agent)}</b> → ${to.length ? esc(to.join(', ')) : '<i>no one heard</i>'} · step ${e.t}</div>`
+                  + `<div class="t">“${esc(said)}”</div>`;
+  }
+  else if (e.kind === 'reasoning') div.innerHTML = head + `<details><summary>${esc(e.text.slice(0, 160))}</summary><div class="t">${esc(e.text)}</div></details>`;
+  else if (e.kind === 'sleep') div.innerHTML = head + `<div class="t">falls asleep, keeping this memory:\n${esc(e.text)}</div>`;
+  else if (e.kind === 'think') div.innerHTML = head + `<div class="t">(to itself) ${esc(e.text)}</div>`;
+  else div.innerHTML = head + `<div class="t">${esc(e.text)}</div>`;
+  return div;
+}
+
+function refilterFeed() {
+  const feed = $('#feed');
+  feed.innerHTML = '';
+  const shown = events.filter(inFeed).slice(-700);
+  for (const e of shown) feed.appendChild(renderEvent(e));
+  if (!shown.length) feed.innerHTML = `<p class="muted">${sel ? 'Nothing has passed between ' + esc(sel) + ' and anyone' : 'Nobody has heard anybody'} yet.</p>`;
+  feed.scrollTop = feed.scrollHeight;
+  $('#feedWho').textContent = sel || 'everyone';
+}
+
+// ------------------------------------------------------------ panels
+function renderHeader(s) {
+  if (world) {
+    $('#tick').textContent = world.tick;
+    $('#food').textContent = Object.values(world.food).reduce((a, b) => a + b, 0);
+    $('#model').textContent = world.model || '';
+  }
+  const r = s.run, pill = $('#run');
+  lastRun = r;
+  const running = r.launched && r.running;
+  if (running) { pill.textContent = 'running'; pill.className = 'pill live'; }
+  else if (r.elsewhere) { pill.textContent = 'running elsewhere'; pill.className = 'pill live'; }
+  else if (r.launched && r.exit !== 0 && r.exit !== null) { pill.textContent = 'stopped: ' + (r.last || 'exit ' + r.exit); pill.className = 'pill'; }
+  else { pill.textContent = r.saved ? `waiting · saved at step ${r.saved.tick}` : 'waiting'; pill.className = 'pill'; }
+  $('#stopBtn').style.display = running ? '' : 'none';
+  $('#contBtn').style.display = !running && !r.elsewhere && r.saved && r.saved.alive ? '' : 'none';
+}
+
+function renderAgents() {
+  if (!world) return;
+  const box = $('#agents');
+  box.innerHTML = world.agents.map((a, i) => {
+    const e = Math.max(0, a.energy), pct = Math.min(100, 100 * e / cfg.MAX_ENERGY);
+    const mind = Math.max(0, Math.round(100 * (1 - a.tokens / cfg.CONTEXT_BUDGET)));   // left today, as the agent sees it
+    const state = !a.alive ? 'dead' : a.asleep_until ? 'asleep' : 'awake';
+    const rots = a.rots_in && a.rots_in.length ? ` (rots in ${a.rots_in.join(', ')})` : '';
+    return `<div class="agent ${a.alive ? '' : 'dead'} ${sel === a.name ? 'sel' : ''}" data-name="${esc(a.name)}" style="--c:${color(i)}">
+      <div class="dot">${esc(a.name[0])}</div>
+      <div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">(${a.x}, ${a.y})</span></div>
+      <div class="st">day ${a.day} · ${state}</div>
+      <div class="bars">
+        <span style="width:62px">${+e.toFixed(1)}/${cfg.MAX_ENERGY}</span><div class="bar ${pct < 33 ? 'low' : ''}"><i style="width:${pct}%"></i></div>
+        <span title="mind left today: at 0% it falls asleep">mind ${mind}%</span><div class="bar mind" style="max-width:60px"><i style="width:${mind}%"></i></div>
+      </div>
+      <div class="bars"><span>${a.carry}/${cfg.CARRY_MAX} food${rots}</span><span style="margin-left:auto">${Object.keys(a.notes).length}/${cfg.NOTE_KEYS} notes</span></div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.agent').forEach(el => el.onclick = () => select(el.dataset.name));
+}
+
+function renderMind() {
+  const box = $('#mind');
+  const a = world && world.agents.find(a => a.name === (sel || world.agents[0].name));
+  if (!a) { box.innerHTML = '<p class="muted">No agents yet.</p>'; return; }
+  const pages = Object.entries(a.notes);
+  const html = `<h3 style="margin-top:4px">${esc(a.name)}, day ${a.day}</h3>
+    <h3>Memory it woke up with (lossy)</h3><div class="memory">${esc(a.memory || '(nothing yet)')}</div>
+    <h3>Notebook (lossless) · ${pages.length}/${cfg.NOTE_KEYS} pages</h3>
+    ${pages.length ? pages.map(([k, v]) => `<div class="page"><b>${esc(k)}</b><div>${esc(v)}</div></div>`).join('') : '<p class="muted">Empty.</p>'}`;
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+}
+
+function select(name) {
+  sel = sel === name ? null : name;
+  refilterFeed();
+  renderAgents();
+  if (tab === 'mind') renderMind();
+}
+
+// ------------------------------------------------------------ the map
+function view() {
+  const W = cfg.W, H = cfg.H, cw = canvas.width, ch = canvas.height;
+  const base = Math.min(cw / W, ch / H);
+  const cs = base * zoom;
+  let cx = W / 2, cy = H / 2;
+  const s = sel && pos[sel];
+  if (s && (follow || zoom > 1)) { cx = s.dx; cy = s.dy; }
+  // keep the world on screen
+  const halfW = cw / cs / 2, halfH = ch / cs / 2;
+  cx = W <= 2 * halfW ? W / 2 : Math.max(halfW, Math.min(W - halfW, cx));
+  cy = H <= 2 * halfH ? H / 2 : Math.max(halfH, Math.min(H - halfH, cy));
+  return {cs, ox: cw / 2 - cx * cs, oy: ch / 2 - cy * cs};
+}
+
+function draw(now) {
+  const dpr = window.devicePixelRatio || 1;
+  const r = canvas.getBoundingClientRect();
+  if (canvas.width !== Math.round(r.width * dpr) || canvas.height !== Math.round(r.height * dpr)) {
+    canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (world && cfg) {
+    for (const a of world.agents) {                       // ease drawn positions toward the real ones
+      const p = pos[a.name];
+      const k = p.t ? Math.min(1, (now - p.t) / 350) : 1;
+      p.dx = p.fx + (p.x - p.fx) * k; p.dy = p.fy + (p.y - p.fy) * k;
+    }
+    const {cs, ox, oy} = view();
+    ctx.translate(ox, oy);
+    // ground
+    ctx.fillStyle = '#14171a';
+    ctx.fillRect(0, 0, cfg.W * cs, cfg.H * cs);
+    ctx.strokeStyle = 'rgba(255,255,255,.035)'; ctx.lineWidth = 1;
+    const step = cs < 6 ? 8 : 1;
+    ctx.beginPath();
+    for (let x = 0; x <= cfg.W; x += step) { ctx.moveTo(x * cs, 0); ctx.lineTo(x * cs, cfg.H * cs); }
+    for (let y = 0; y <= cfg.H; y += step) { ctx.moveTo(0, y * cs); ctx.lineTo(cfg.W * cs, y * cs); }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.strokeRect(0, 0, cfg.W * cs, cfg.H * cs);
+    // what the selected agent can see
+    const sa = sel && world.agents.find(a => a.name === sel);
+    if (sa && sa.alive) {
+      const p = pos[sa.name], v = cfg.VIEW;
+      ctx.fillStyle = 'rgba(255,255,255,.05)'; ctx.strokeStyle = 'rgba(255,255,255,.25)';
+      ctx.fillRect((p.dx - v) * cs, (p.dy - v) * cs, (2 * v + 1) * cs, (2 * v + 1) * cs);
+      ctx.strokeRect((p.dx - v) * cs, (p.dy - v) * cs, (2 * v + 1) * cs, (2 * v + 1) * cs);
+      const h = cfg.HEAR;                                   // how far its voice carries
+      if (h) {
+        ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(232,200,120,.45)';
+        ctx.strokeRect((p.dx - h) * cs, (p.dy - h) * cs, (2 * h + 1) * cs, (2 * h + 1) * cs);
+        ctx.setLineDash([]);
+      }
+    }
+    // food
+    for (const [k, n] of Object.entries(world.food)) {
+      const [x, y] = k.split(',').map(Number);
+      ctx.fillStyle = '#79c788';
+      ctx.beginPath(); ctx.arc((x + .5) * cs, (y + .5) * cs, Math.max(1.5, cs * (.16 + .05 * Math.min(n, 5))), 0, 7); ctx.fill();
+      if (cs >= 14 && n > 1) { ctx.fillStyle = '#0f1113'; ctx.font = `600 ${cs * .38}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(n, (x + .5) * cs, (y + .52) * cs); }
+    }
+    // trails
+    world.agents.forEach((a, i) => {
+      const t = trails[a.name];
+      if (!t || !t.length) return;
+      ctx.strokeStyle = color(i); ctx.lineWidth = Math.max(1, cs * .12); ctx.lineJoin = 'round';
+      for (let j = 0; j < t.length; j++) {
+        const [x1, y1] = t[j], [x2, y2] = j + 1 < t.length ? t[j + 1] : [pos[a.name].dx, pos[a.name].dy];
+        ctx.globalAlpha = .08 + .35 * (j / t.length);
+        ctx.beginPath(); ctx.moveTo((x1 + .5) * cs, (y1 + .5) * cs); ctx.lineTo((x2 + .5) * cs, (y2 + .5) * cs); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    });
+    // agents
+    world.agents.forEach((a, i) => {
+      const p = pos[a.name], x = (p.dx + .5) * cs, y = (p.dy + .5) * cs, rad = Math.max(5, cs * .62);
+      if (!a.alive) {
+        ctx.strokeStyle = '#7b7f86'; ctx.lineWidth = Math.max(2, cs * .14);
+        ctx.beginPath(); ctx.moveTo(x - rad * .6, y - rad * .6); ctx.lineTo(x + rad * .6, y + rad * .6);
+        ctx.moveTo(x + rad * .6, y - rad * .6); ctx.lineTo(x - rad * .6, y + rad * .6); ctx.stroke();
+        return;
+      }
+      ctx.globalAlpha = a.asleep_until ? .4 : 1;
+      if (sel === a.name) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, rad + 3, 0, 7); ctx.stroke(); }
+      ctx.fillStyle = color(i); ctx.beginPath(); ctx.arc(x, y, rad, 0, 7); ctx.fill();
+      if (rad >= 8) { ctx.fillStyle = '#111'; ctx.font = `700 ${rad * 1.05}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(a.name[0], x, y + 1); }
+      ctx.globalAlpha = 1;
+      if (a.asleep_until) {
+        ctx.fillStyle = '#b9c6ee'; ctx.font = `italic 600 ${Math.max(10, rad)}px Georgia`; ctx.textAlign = 'left';
+        ctx.fillText('z', x + rad * .7, y - rad * .8 - Math.sin(now / 500) * 2);
+      }
+      ctx.fillStyle = 'rgba(230,227,220,.85)'; ctx.font = `600 ${Math.max(10, Math.min(13, cs * .5))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillText(a.name, x, y + rad + 3);
+    });
+    // speech bubbles
+    world.agents.forEach((a, i) => {
+      const b = bubbles[a.name];
+      if (!b || now > b.until || !a.alive || a.asleep_until) return;
+      const p = pos[a.name], x = (p.dx + .5) * cs, y = (p.dy + .5) * cs - Math.max(5, cs * .62) - 10;
+      ctx.font = '13px -apple-system, sans-serif';
+      const words = b.text.split(' '), lines = [];
+      let line = '';
+      for (const w of words) { if (ctx.measureText(line + ' ' + w).width > 230 && line) { lines.push(line); line = w; } else line = line ? line + ' ' + w : w; }
+      lines.push(line);
+      const shown = lines.slice(0, 4); if (lines.length > 4) shown[3] += ' …';
+      const w = Math.max(...shown.map(l => ctx.measureText(l).width)) + 18, h = shown.length * 17 + 12;
+      const bx = x - w / 2, by = y - h;
+      ctx.fillStyle = 'rgba(16,18,20,.94)'; ctx.strokeStyle = color(i); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(bx, by, w, h, 8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#e6e3dc'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      shown.forEach((l, j) => ctx.fillText(l, bx + 9, by + 7 + j * 17));
+    });
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+function cellAt(ev) {
+  if (!cfg) return null;
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const {cs, ox, oy} = view();
+  return [Math.floor(((ev.clientX - r.left) * dpr - ox) / cs), Math.floor(((ev.clientY - r.top) * dpr - oy) / cs)];
+}
+canvas.onmousemove = ev => {
+  const c = cellAt(ev);
+  if (!c || !world) return;
+  const food = world.food[c.join(',')];
+  $('#hover').textContent = c[0] >= 0 && c[1] >= 0 && c[0] < cfg.W && c[1] < cfg.H ? `(${c[0]}, ${c[1]})${food ? ` · ${food} food` : ''}` : '';
+};
+canvas.onclick = ev => {
+  const c = cellAt(ev);
+  if (!c || !world) return;
+  let best = null, bd = 3;
+  for (const a of world.agents) { const d = Math.max(Math.abs(a.x - c[0]), Math.abs(a.y - c[1])); if (d < bd) { bd = d; best = a.name; } }
+  if (best) select(best);
+};
+canvas.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  zoom = Math.max(1, Math.min(12, zoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15)));
+}, {passive: false});
+
+// ------------------------------------------------------------ voice
+// The world doesn't wait for the voice, so lines queue up; if it falls far behind, the oldest are dropped.
+let voices = [], sayQueue = [], saying = null, sayTimer = null, needClick = false;
+const NOVELTY = /bells|bubbles|zarvox|whisper|bad news|good news|jester|organ|trinoids|cellos|wobble|boing|bahh|albert|superstar|hysterical|deranged/i;
+function loadVoices() {
+  const seen = new Set();
+  voices = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang) && !NOVELTY.test(v.name) && !seen.has(v.name) && seen.add(v.name));
+}
+speechSynthesis.onvoiceschanged = loadVoices; loadVoices();
+
+function speak(e, text) {
+  sayQueue.push({e, text});
+  if (sayQueue.length > 4) sayQueue.shift();
+  sayNext();
+}
+
+function sayNext() {
+  if (saying || needClick || !voiceOn || !sayQueue.length) return;
+  const item = saying = sayQueue.shift();
+  const i = Math.max(0, idx(item.e.agent));
+  const u = new SpeechSynthesisUtterance(item.text);
+  if (voices.length) u.voice = voices[(i * 3 + 1) % voices.length];   // each agent its own voice
+  u.pitch = 0.8 + (i % 4) * 0.15;
+  u.rate = 1.05;
+  item.e.el?.classList.add('now');
+  bubbles[item.e.agent] = {text: item.text, until: performance.now() + 60000};    // keep its bubble up while it talks
+  const done = () => {
+    if (saying !== item) return;
+    clearTimeout(sayTimer);
+    item.e.el?.classList.remove('now');
+    if (bubbles[item.e.agent]?.text === item.text) bubbles[item.e.agent].until = performance.now() + 1500;
+    saying = null;
+    sayNext();
+  };
+  sayTimer = setTimeout(() => { speechSynthesis.cancel(); done(); }, (item.text.split(/\s+/).length / 2.2 + 5) * 1000);
+  u.onend = done;
+  u.onerror = ev => {
+    if (ev.error === 'not-allowed') {            // the browser wants a click before it talks
+      clearTimeout(sayTimer); item.e.el?.classList.remove('now'); saying = null;
+      sayQueue.unshift(item); needClick = true;
+      notice('Click anywhere to turn on the voices');
+      return;
+    }
+    done();
+  };
+  speechSynthesis.speak(u);
+}
+document.addEventListener('click', () => { if (needClick) { needClick = false; $('#notice').style.display = 'none'; sayNext(); } });
+
+// ------------------------------------------------------------ controls
+$('#stopBtn').onclick = () => { if (confirm('Stop the run? It is saved, and you can press Continue to pick it up again.')) fetch('/api/stop', {method: 'POST'}); };
+$('#contBtn').onclick = async () => {
+  const n = prompt('Continue the saved run for how many more steps?', lastRun?.ticks || 500);
+  if (n === null) return;
+  const r = await fetch('/api/continue', {method: 'POST', body: JSON.stringify({ticks: +n || 500})});
+  if (!r.ok) notice((await r.json()).error || 'Could not continue.');
+};
+function syncVoiceBtn() {
+  $('#voiceBtn').textContent = voiceOn ? 'Voice on' : 'Voice off';
+  $('#voiceBtn').classList.toggle('on', voiceOn);
+}
+$('#voiceBtn').onclick = () => {
+  voiceOn = !voiceOn;
+  syncVoiceBtn();
+  if (!voiceOn) { sayQueue = []; saying = null; clearTimeout(sayTimer); speechSynthesis.cancel(); }
+  else speechSynthesis.speak(new SpeechSynthesisUtterance(''));   // a click is what lets the browser speak
+};
+syncVoiceBtn();
+$('#reasonBtn').onclick = () => {
+  const on = !document.body.classList.toggle('noreason');
+  $('#reasonBtn').textContent = on ? 'Reasoning on' : 'Reasoning off';
+  $('#reasonBtn').classList.toggle('on', on);
+};
+let lastRun = null;
+function notice(text) {
+  const n = $('#notice');
+  n.textContent = text; n.style.display = 'block';
+  setTimeout(() => n.style.display = 'none', 6000);
+}
+$('#newBtn').onclick = () => {
+  if (lastRun) { $('#newAgents').value = lastRun.agents; $('#newTicks').value = lastRun.ticks; }
+  $('#newDialog').classList.add('on');
+};
+$('#newCancel').onclick = () => $('#newDialog').classList.remove('on');
+$('#newGo').onclick = async () => {
+  $('#newGo').disabled = true;
+  $('#newGo').textContent = 'Starting…';
+  try {
+    const r = await fetch('/api/new', {method: 'POST', body: JSON.stringify({agents: +$('#newAgents').value, ticks: +$('#newTicks').value, keep: $('#newKeep').checked})});
+    const res = await r.json();
+    if (!r.ok) { notice(res.error || 'Could not start a new run.'); return; }
+    // forget everything about the old world
+    sayQueue = []; saying = null; clearTimeout(sayTimer); speechSynthesis.cancel();
+    events = []; offset = 0; world = null; sel = null;
+    for (const o of [pos, trails, bubbles]) for (const k in o) delete o[k];
+    $('#feed').innerHTML = ''; $('#agents').innerHTML = ''; $('#feedWho').textContent = 'everyone';
+    $('#empty').style.display = '';
+    $('#newDialog').classList.remove('on');
+    notice(res.saved ? `New game started. The old run is in ${res.saved}/` : 'New game started.');
+  } finally {
+    $('#newGo').disabled = false;
+    $('#newGo').textContent = 'Start';
+  }
+};
+$('#allEvents').onchange = ev => { showAll = ev.target.checked; refilterFeed(); };
+$('#followBtn').onclick = () => { follow = !follow; $('#followBtn').classList.toggle('on', follow); };
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  tab = t.dataset.tab;
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  $('#feed').style.display = tab === 'feed' ? '' : 'none';
+  $('#mind').style.display = tab === 'mind' ? 'block' : 'none';
+  if (tab === 'mind') renderMind();
+});
+
+sel = new URLSearchParams(location.search).get('sel');   // ?sel=Ada preselects an agent
+if (sel) $('#feedWho').textContent = sel;
+poll();
+</script>
+</body>
+</html>

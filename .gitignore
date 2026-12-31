@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# robot experiment: run data (saved world, transcripts)
+robot/state.json
+robot/logs/
+robot/runs/
