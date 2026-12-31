@@ -234,11 +234,6 @@ def others(world, a):
 
 
 # ---------------------------------------------------------------- perception
-def mind_left(a):
-    """How much of today's mind is left, in percent: 100 on waking, 0 means asleep."""
-    return max(0, round(100 * (1 - a["tokens"] / CONTEXT_BUDGET)))
-
-
 def observe(world, a):
     x, y = a["x"], a["y"]
 
@@ -247,7 +242,7 @@ def observe(world, a):
             f"{abs(dx)} {'east' if dx > 0 else 'west'}" if dx else "",
             f"{abs(dy)} {'south' if dy > 0 else 'north'}" if dy else ""] if p) or "on your cell"
 
-    lines = [f"Step {world['tick']}. You are at ({x},{y}). Energy {a['energy']:g}/{MAX_ENERGY}. Mind {mind_left(a)}%. "
+    lines = [f"Step {world['tick']}. You are at ({x},{y}). "
              + carrying(world, a)]
     # what it can see, nearest first: people, then food
     for b in sorted(others(world, a), key=lambda b: dist(a, b)):
@@ -271,6 +266,10 @@ def observe(world, a):
         lines.append("")
         lines.extend(a["inbox"])
         a["inbox"] = []
+    if a["energy"] <= HUNGRY_AT[1]:         # energy and mind are never shown as numbers: only felt when low
+        lines.append("\nYou are starving.")
+    elif a["energy"] <= HUNGRY_AT[0]:
+        lines.append("\nYou are hungry.")
     frac = a["tokens"] / CONTEXT_BUDGET
     if frac >= TIRED_AT[1]:
         lines.append("\nYou are very tired. You will fall asleep soon.")
@@ -319,8 +318,9 @@ def act(world, a, name, args):
             return "You aren't carrying any food."
         a["carry"].sort()
         a["carry"].pop(0)                       # the oldest first
+        full = a["energy"] + FOOD_VALUE >= MAX_ENERGY
         a["energy"] = min(MAX_ENERGY, a["energy"] + FOOD_VALUE)
-        return f"You ate. Energy {a['energy']:g}/{MAX_ENERGY}."
+        return "You ate. You feel full." if full else "You ate."
     if name in ("pick_tree", "pick_ground", "take") and len(a["carry"]) >= CARRY_MAX:
         return f"Your hands are full. You can carry {CARRY_MAX} food."
     if name == "pick_tree":                 # fresh food: it starts rotting now

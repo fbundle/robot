@@ -12,7 +12,7 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 - **Energy:** a step spent moving costs 1 energy (1.5 diagonally); a step spent not moving, including sleeping, costs 0.5. At 0 the agent dies. One food restores 40 energy (max 60; agents start with 40). Food grows on trees: trees with 2–4 food appear over time, and their food stays fresh. Food rots 50 steps after it's first picked up, wherever it is after that: in hand, dropped on the ground, or on a body.
 - **Food actions**, each moving 1 food: `pick_tree` (from a tree on your cell or next to you), `pick_ground` (food lying on the ground on your cell or next to you, the freshest first; both try your own cell first), `take(who)` (from someone asleep or dead on your cell or next to you, the freshest first; death is sleeping forever) and `drop` (onto the ground, the oldest you carry). Up to 5 carried. There's no `give`: to hand food over, drop it where someone can pick it up. Agents see trees and dropped food separately. A sleeper isn't told when food is taken; anyone awake who sees it is.
 - **Actions:** one per step: `move` (8 directions), `eat`, `pick_tree`, `pick_ground`, `take`, `drop`, `say`, `wait` or `sleep`. Notebook use doesn't take a step.
-- **Mind and sleep:** each agent has a mind of 20k tokens a day, shown every step as a percentage left. Thinking (its reasoning, which stays in its conversation for the rest of the day, so it can look back on what it thought), reading the notebook, and everything it sees and hears use it up. At 0% it falls asleep where it is. It gets "tired" notices at 30% and 15% left, and can sleep earlier. A night lasts 10 steps, and energy keeps draining.
+- **Mind and sleep:** each agent has a mind of 20k tokens a day. Neither energy nor mind is ever shown as a number: an agent only feels them when they run low (`You are hungry.`, `You are starving.`, `You are getting tired.`, `You are very tired.`). Thinking (its reasoning, which stays in its conversation for the rest of the day, so it can look back on what it thought), reading the notebook, and everything it sees and hears use it up. At 0% it falls asleep where it is. It gets "tired" notices at 30% and 15% left, and can sleep earlier. A night lasts 10 steps, and energy keeps draining.
 - **Two kinds of memory:**
   - **Memory:** lossy. When it falls asleep, the agent writes what it wants to remember, at most 300 words. That's all it keeps from the day.
   - **Notebook:** lossless. 30 pages of 500 characters that survive sleep exactly as written. Longer text continues on new pages (team, team_2, team_3...).
@@ -33,6 +33,7 @@ Every setting is a field of the pydantic model `Config` in `config.py`, with its
 | `FOOD_START`, `FOOD_MAX`, `FOOD_SPAWN`, `FOOD_PILE` | 15, 30, 0.02, [2, 4] | food spots at the start / most spots at once / chance of a new spot each step / food per spot |
 | `CARRY_MAX`, `FOOD_SPOIL` | 5, 50 | food an agent can carry / steps until carried food rots |
 | `CONTEXT_BUDGET`, `TIRED_AT` | 20000, [0.7, 0.85] | tokens of mind per day / when the tired notices come |
+| `HUNGRY_AT` | [20, 10] | energy at or below which `You are hungry.` / `You are starving.` comes |
 | `SLEEP_TICKS` | 10 | steps a night lasts |
 | `MEMORY_WORDS` | 300 | longest nightly memory |
 | `NOTE_KEYS`, `NOTE_CHARS` | 30, 500 | notebook pages / characters per page |
@@ -60,7 +61,7 @@ You are Ada.
 **Every step**, what it sees:
 
 ```
-Step 12. You are at (32,32). Energy 40/60. Mind 100%. Carrying 2/5 food (rots in 38, 43 steps).
+Step 12. You are at (32,32). Carrying 2/5 food (rots in 38, 43 steps).
 Bo is 1 east at (33,32) (awake).
 Cy is 2 east, 2 north at (34,30) (asleep).
 The body of Eli lies 1 west, 3 north at (31,29).
@@ -74,6 +75,7 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 - `Bo says: "..."` / `While you slept, Bo said to you: "..."`
 - `1 food you were carrying rotted. You threw it away.`
 - `You see Cy take 1 food from Bo.` / `You see Cy take 1 food from Bo's body.` / `Bo collapsed and stopped moving.`
+- `You are hungry.` (energy 20 or less) / `You are starving.` (10 or less)
 - `You are getting tired.` (30% mind left) / `You are very tired. You will fall asleep soon.` (15%)
 
 **Replies to its actions:**
@@ -81,7 +83,7 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 | Action | Replies |
 |---|---|
 | `move` | `You moved east.` (plus ` Here: a tree with 3 food.`) · `Unknown direction. Use north, south, ...` |
-| `eat` | `You ate. Energy 60/60.` · `You aren't carrying any food.` |
+| `eat` | `You ate.` · `You ate. You feel full.` (it reached the maximum) · `You aren't carrying any food.` |
 | `pick_tree` / `pick_ground` | `You picked 1 food from the tree at (30,33). Carrying ...` / `You picked up 1 food from the ground at (30,33). ...` · `There is no tree with food on your cell or next to you.` / `There is no food on the ground on your cell or next to you.` · `Your hands are full. You can carry 5 food.` |
 | `take` | `You took 1 food from Bo. ...` · `You took 1 food from Bo's body. ...` · `Bo is awake. You can only take food from someone who is asleep.` · `Bo is too far away. ...` · `Bo has no food.` · `There is no one called X you can take from.` |
 | `drop` | `You put 1 food on the ground. Carrying ...` · `You have no food to drop.` |

@@ -25,6 +25,7 @@ class Config(BaseModel):
     CARRY_MAX: int = Field(5, description="food an agent can carry")
     FOOD_SPOIL: int = Field(50, description="steps until carried food rots (food on the ground stays fresh)")
     CONTEXT_BUDGET: int = Field(20000, description="tokens of mind per day; its thinking stays in mind for the rest of the day")
+    HUNGRY_AT: tuple[float, float] = Field((20, 10), description="energy at or below which the two hunger notices come (energy itself is never shown)")
     TIRED_AT: tuple[float, float] = Field((0.7, 0.85), description="fractions of the day's mind used when the two tired notices come")
     SLEEP_TICKS: int = Field(10, description="steps a night lasts")
     MEMORY_WORDS: int = Field(300, description="longest nightly memory, in words")
