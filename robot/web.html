@@ -78,7 +78,7 @@
   .ev.deal.take { background: rgba(224, 100, 95, .1); border-left-color: var(--danger); border-radius: 0 8px 8px 0; padding: 5px 10px; }
   .ev.say.now { box-shadow: inset 0 0 0 1px var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); }
   .ev.reasoning .t, .ev.idle .t { color: var(--muted); font-size: 12.5px; }
-  .ev.note .t { color: #6b4fb8; }
+  .ev.diary .t { color: #6b4fb8; }
   .ev.sleep { background: rgba(91, 127, 214, .08); border-radius: 0 8px 8px 0; padding: 6px 10px; }
   .ev.sleep .t { font-style: italic; }
   .ev.die { border-left-color: var(--danger); color: var(--danger); font-weight: 600; }
@@ -148,7 +148,7 @@
       <button class="tab on" data-tab="feed">Feed</button>
       <button class="tab" data-tab="mind">Mind</button>
       <span class="spacer"></span>
-      <label class="muted" style="align-self:center;font-size:12px;margin-right:12px;cursor:pointer" title="Also show lines nobody heard, moves, notebook use, reasoning, sleep and so on">
+      <label class="muted" style="align-self:center;font-size:12px;margin-right:12px;cursor:pointer" title="Also show lines nobody heard, moves, diary use, reasoning, sleep and so on">
         <input type="checkbox" id="allEvents" style="vertical-align:-2px"> Everything</label>
       <span class="muted" id="feedWho" style="align-self:center;font-size:12px">everyone</span>
     </div>
@@ -326,21 +326,21 @@ function renderAgents() {
   const order = world.agents.map((a, i) => [a, i]).sort((u, v) => v[0].alive - u[0].alive);   // the living first
   box.innerHTML = order.map(([a, i]) => {
     if (!a.alive) return `<div class="agent dead small ${sel === a.name ? 'sel' : ''}" data-name="${esc(a.name)}" style="--c:${color(i)}">
-      <div class="dot"><img src="${avatar(a, i)}" alt=""></div><div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">died day ${a.day}${a.notebook_of ? ` · had ${esc(a.notebook_of)}'s notebook` : ''}</span></div>
-      <div class="st">${a.heir ? `notebook → ${esc(a.heir)}` : a.heir_at ? 'notebook waiting' : ''}</div></div>`;
+      <div class="dot"><img src="${avatar(a, i)}" alt=""></div><div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">died day ${a.day}${a.diary_of ? ` · had ${esc(a.diary_of)}'s diary` : ''}</span></div>
+      <div class="st">${a.heir ? `diary → ${esc(a.heir)}` : a.heir_at ? 'diary waiting' : ''}</div></div>`;
     const e = Math.max(0, a.energy), pct = Math.min(100, 100 * e / cfg.MAX_ENERGY);
     const mind = Math.max(0, Math.round(100 * (1 - a.tokens / cfg.CONTEXT_BUDGET)));   // left today, as the agent sees it
-    const state = !a.alive ? (a.heir ? `dead · notebook went to ${a.heir}` : a.heir_at ? 'dead · notebook waiting' : 'dead') : a.asleep_until ? 'asleep' : 'awake';
+    const state = !a.alive ? (a.heir ? `dead · diary went to ${a.heir}` : a.heir_at ? 'dead · diary waiting' : 'dead') : a.asleep_until ? 'asleep' : 'awake';
     const rots = a.rots_in && a.rots_in.length ? ` (rots in ${a.rots_in.join(', ')})` : '';
     return `<div class="agent ${a.alive ? '' : 'dead'} ${sel === a.name ? 'sel' : ''}" data-name="${esc(a.name)}" style="--c:${color(i)}">
       <div class="dot"><img src="${avatar(a, i)}" alt=""></div>
-      <div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">(${a.x}, ${a.y})${a.notebook_of ? ` · ${esc(a.notebook_of)}'s notebook` : ''}</span></div>
+      <div><span class="nm">${esc(a.name)}</span> <span class="muted" style="font-size:12px">(${a.x}, ${a.y})${a.diary_of ? ` · ${esc(a.diary_of)}'s diary` : ''}</span></div>
       <div class="st">day ${a.day} · ${state}</div>
       <div class="bars">
         <span style="width:62px">${+e.toFixed(1)}/${cfg.MAX_ENERGY}</span><div class="bar ${pct < 33 ? 'low' : ''}"><i style="width:${pct}%"></i></div>
         <span title="mind left today: at 0% it falls asleep">mind ${mind}%</span><div class="bar mind" style="max-width:60px"><i style="width:${mind}%"></i></div>
       </div>
-      <div class="bars"><span>${a.carry}/${cfg.CARRY_MAX} food${rots}</span><span style="margin-left:auto">${Object.keys(a.notes).length}/${cfg.NOTE_KEYS} notes</span></div>
+      <div class="bars"><span>${a.carry}/${cfg.CARRY_MAX} food${rots}</span><span style="margin-left:auto">${Object.keys(a.diary).length}/${cfg.DIARY_PAGES} notes</span></div>
     </div>`;
   }).join('');
   box.querySelectorAll('.agent').forEach(el => el.onclick = () => select(el.dataset.name));
@@ -350,11 +350,11 @@ function renderMind() {
   const box = $('#mind');
   const a = world && world.agents.find(a => a.name === (sel || world.agents[0].name));
   if (!a) { box.innerHTML = '<p class="muted">No agents yet.</p>'; return; }
-  if (replay) { box.innerHTML = `<p class="muted">The mind view shows the live game. Replays record where everyone was, not what they remembered. ${esc(a.name)} had ${Object.keys(a.notes).length} notebook pages at this step.</p>`; return; }
-  const pages = Object.entries(a.notes);
+  if (replay) { box.innerHTML = `<p class="muted">The mind view shows the live game. Replays record where everyone was, not what they remembered. ${esc(a.name)} had ${Object.keys(a.diary).length} diary pages at this step.</p>`; return; }
+  const pages = Object.entries(a.diary);
   const html = `<h3 style="margin-top:4px">${esc(a.name)}, day ${a.day}</h3>
     <h3>Memory it woke up with (lossy)</h3><div class="memory">${esc(a.memory || '(nothing yet)')}</div>
-    <h3>Notebook (lossless) · ${pages.length}/${cfg.NOTE_KEYS} pages</h3>
+    <h3>Diary (lossless) · ${pages.length}/${cfg.DIARY_PAGES} pages</h3>
     ${pages.length ? pages.map(([k, v]) => `<div class="page"><b>${esc(k)}</b><div>${esc(v)}</div></div>`).join('') : '<p class="muted">Empty.</p>'}`;
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }

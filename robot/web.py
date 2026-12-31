@@ -84,7 +84,7 @@ class Shadow:
     def frame(self, world):
         w = shape(json.loads(json.dumps(world)))
         for a in w["agents"]:
-            a["notes"] = {k: "" for k in a["notes"]}
+            a["diary"] = {k: "" for k in a["diary"]}
             a.pop("memory", None)
         with self.lock:
             self.world, self.frames = w, self.frames + [w]
@@ -251,7 +251,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(200, {
                 "world": world_state(), "events": events, "offset": offset, "reset": reset, "run": run_status(),
                 "config": dict(W=game.W, H=game.H, VIEW=game.VIEW, HEAR=game.HEAR, MAX_ENERGY=game.MAX_ENERGY, CARRY_MAX=game.CARRY_MAX,
-                               CONTEXT_BUDGET=game.CONTEXT_BUDGET, NOTE_KEYS=game.NOTE_KEYS, FOOD_SPOIL=game.FOOD_SPOIL)})
+                               CONTEXT_BUDGET=game.CONTEXT_BUDGET, DIARY_PAGES=game.DIARY_PAGES, FOOD_SPOIL=game.FOOD_SPOIL)})
         if url.path == "/api/replay":
             return self.send(200, {"frames": read_frames(), "events": all_events()})
         self.send(404, {"error": "not found"})

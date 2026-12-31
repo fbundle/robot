@@ -6,7 +6,7 @@ Agents live on a 2D grid. A step costs 1 energy when moving, 0.5 when not; at 0 
 Food restores energy and can be carried, dropped and picked up again.
 Each agent's "day" lasts until its context budget fills up. Then it sleeps:
 it writes its own compressed memory (lossy), and wakes up with only that.
-A notebook (key-value) survives sleep exactly as written (lossless). The prompt says "Here is a notebook", not whose.
+A diary (key-value pages) survives sleep exactly as written (lossless). The prompt says "Here is a diary", not whose.
 
 No goals are given, and by default no rules either: they find out how the world works (settings: config.py).
 
@@ -20,7 +20,7 @@ Usage:
 
 Output:
   logs/run.jsonl           the whole run as a sequence of events (runlog.py): settings, every change to the
-                           world and to each agent (conversations with their thinking, notes, memories), and the
+                           world and to each agent (conversations with their thinking, diaries, memories), and the
                            feed. Continuing rebuilds the world from it; rewinding is cutting it.
 """
 import argparse
@@ -44,7 +44,7 @@ WATCH = None                                         # set by a viewer (web.py) 
 DIRS = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0),
         "northeast": (1, -1), "northwest": (-1, -1), "southeast": (1, 1), "southwest": (-1, 1)}
 
-# The system prompt only says who you are. The rules live in the notebook, on a page that can't be changed:
+# The system prompt only says who you are. The rules live in the diary, on a page that can't be changed:
 # knowing them means reading them, and reading costs mind.
 
 # ---------------------------------------------------------------- settings (config.py)
@@ -66,8 +66,8 @@ def apply_settings(cfg):
 
 SYSTEM_SHOWN = """You are {name}.
 
-Here is a notebook (note_* tools). It has a page called "rules"."""
-SYSTEM_HIDDEN = "You are {name}."            # nothing else: the notebook is found among the tools
+Here is a diary (diary_* tools). It has a page called "rules"."""
+SYSTEM_HIDDEN = "You are {name}."            # nothing else: the diary is found among the tools
 RULES_PAGE = "rules"
 
 RULES = """This is how your existence works:
@@ -77,10 +77,10 @@ RULES = """This is how your existence works:
 - You can see {VIEW} cells in every direction. Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
 - Each step you take exactly one action: move, eat, pick_tree, pick_ground, take, drop, say, wait, or sleep.
 - Someone who is asleep can't act, hear or see, but things can still be done to them: anyone on their cell or next to them can take food from them, as from the dead. Others can do the same to you while you sleep.
-- Your mind starts each day at 100% and drains as you use it: thinking, reading the notebook, and everything you see and hear all cost mind. At 0% mind you fall asleep, wherever you are. You may also choose to sleep earlier.
+- Your mind starts each day at 100% and drains as you use it: thinking, reading the diary, and everything you see and hear all cost mind. At 0% mind you fall asleep, wherever you are. You may also choose to sleep earlier.
 - You are shown your energy and mind every step. At 0 energy you die. At 0% mind you are forced to sleep.
 - When you fall asleep, you write down what you want to remember. That is all you keep from today. Everything else fades.
-- Here is a notebook (note_* tools). It survives sleep exactly as written. Using it does not cost a step. It has {NOTE_KEYS} pages of {NOTE_CHARS} characters; longer text continues on new pages (plan, plan_2, plan_3...).
+- Here is a diary (diary_* tools). It survives sleep exactly as written. Using it does not cost a step. It has {DIARY_PAGES} pages of {DIARY_CHARS} characters; longer text continues on new pages (plan, plan_2, plan_3...).
 - While you sleep, the world goes on. Sleeping costs {STILL_COST} energy per step, like any step without moving, and a night lasts {SLEEP_TICKS} steps."""
 
 
@@ -103,10 +103,10 @@ def make_tools():
         tool("say", "Say something out loud." + (f" Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep." if SHOW_RULES else ""), text=S),
         tool("wait", "Do nothing this step."),
         tool("sleep", "Go to sleep now."),
-        tool("note_write", "Write a notebook page. Overwrites the page if it exists.", key=S, value=S),
-        tool("note_read", "Read a notebook page.", key=S),
-        tool("note_list", "List the names of the notebook's pages."),
-        tool("note_delete", "Tear out a notebook page.", key=S),
+        tool("diary_write", "Write a diary page. Overwrites the page if it exists.", key=S, value=S),
+        tool("diary_read", "Read a diary page.", key=S),
+        tool("diary_list", "List the names of the diary's pages."),
+        tool("diary_delete", "Tear out a diary page.", key=S),
     ]
 
 
@@ -176,7 +176,7 @@ def new_world(n_agents):
     for i, (x, y) in enumerate(start["agents"]):
         world["agents"].append({
             "name": NAMES[i], "x": x, "y": y, "energy": START_ENERGY, "carry": [],
-            "alive": True, "asleep_until": None, "day": 1, "memory": "", "notes": {},
+            "alive": True, "asleep_until": None, "day": 1, "memory": "", "diary": {},
             "messages": [{"role": "system", "text": system_prompt(NAMES[i])}],
             "just_woke": True, "inbox": [], "tokens": 0, "go_sleep": False})
     return world
@@ -188,7 +188,7 @@ def system_prompt(name):
 
 def rules_text():
     return RULES.format(W=W, H=H, FOOD_VALUE=FOOD_VALUE,
-                         MAX_ENERGY=MAX_ENERGY, NOTE_KEYS=NOTE_KEYS, NOTE_CHARS=NOTE_CHARS,
+                         MAX_ENERGY=MAX_ENERGY, DIARY_PAGES=DIARY_PAGES, DIARY_CHARS=DIARY_CHARS,
                          CARRY_MAX=CARRY_MAX, FOOD_SPOIL=FOOD_SPOIL, SLEEP_TICKS=SLEEP_TICKS, VIEW=VIEW, HEAR=HEAR,
                          MOVE_COST=f"{MOVE_COST:g}", MOVE_COST_DIAG=f"{MOVE_COST + DIAGONAL_EXTRA:g}", STILL_COST=f"{STILL_COST:g}",
 )
@@ -392,57 +392,57 @@ def act(world, a, name, args):
 
 
 def split_pages(text):
-    """Cut text into pages of at most NOTE_CHARS characters, at a space when possible."""
+    """Cut text into pages of at most DIARY_CHARS characters, at a space when possible."""
     pages = []
-    while len(text) > NOTE_CHARS:
-        cut = text.rfind(" ", NOTE_CHARS // 2, NOTE_CHARS + 1)
-        cut = cut if cut > 0 else NOTE_CHARS
+    while len(text) > DIARY_CHARS:
+        cut = text.rfind(" ", DIARY_CHARS // 2, DIARY_CHARS + 1)
+        cut = cut if cut > 0 else DIARY_CHARS
         pages.append(text[:cut].rstrip())
         text = text[cut:].lstrip()
     return pages + [text]
 
 
-def notebook(a, name, args):
-    notes = a["notes"]
+def diary(a, name, args):
+    pages = a["diary"]
     key = str(args.get("key", ""))[:100]
-    if SHOW_RULES and key == RULES_PAGE and name in ("note_write", "note_delete"):
+    if SHOW_RULES and key == RULES_PAGE and name in ("diary_write", "diary_delete"):
         return f"The page '{RULES_PAGE}' can't be changed or torn out."
-    if SHOW_RULES and name == "note_read" and key == RULES_PAGE:
+    if SHOW_RULES and name == "diary_read" and key == RULES_PAGE:
         return rules_text()
-    if name == "note_write":
-        # a page holds NOTE_CHARS characters; longer text continues on new pages: team, team_2, team_3...
+    if name == "diary_write":
+        # a page holds DIARY_CHARS characters; longer text continues on new pages: team, team_2, team_3...
         chunks = split_pages(str(args.get("value", "")))
         m = re.fullmatch(r"(.+)_(\d+)", key)
         base, first = (m.group(1), int(m.group(2))) if m else (key, 1)
         names = [key] + [f"{base}_{first + i}" for i in range(1, len(chunks))]
         written = []
         for name_, chunk in zip(names, chunks):
-            if name_ not in notes and len(notes) >= NOTE_KEYS:
+            if name_ not in pages and len(pages) >= DIARY_PAGES:
                 break
-            notes[name_] = chunk
+            pages[name_] = chunk
             written.append(name_)
         if not written:
-            return f"The notebook is full ({NOTE_KEYS} pages). Tear out a page first."
+            return f"The diary is full ({DIARY_PAGES} pages). Tear out a page first."
         result = "Written." if len(written) == 1 else f"Written on {len(written)} pages: {', '.join(written)}."
         if len(written) < len(chunks):
-            result += f" The notebook is full ({NOTE_KEYS} pages), so the rest was not written."
+            result += f" The diary is full ({DIARY_PAGES} pages), so the rest was not written."
         nxt = f"{base}_{first + len(written)}"
-        if nxt in notes:
+        if nxt in pages:
             result += f" (A page called {nxt} still holds older text.)"
         return result
-    if name == "note_read":
-        if key not in notes:
+    if name == "diary_read":
+        if key not in pages:
             return f"There is no page called '{key}'."
         m = re.fullmatch(r"(.+)_(\d+)", key)
         nxt = f"{m.group(1)}_{int(m.group(2)) + 1}" if m else f"{key}_2"
-        return notes[key] + (f"\n(continues on {nxt})" if nxt in notes else "")
-    if name == "note_list":
+        return pages[key] + (f"\n(continues on {nxt})" if nxt in pages else "")
+    if name == "diary_list":
         if not SHOW_RULES:
-            return ", ".join(notes) or "The notebook is empty."
-        return ", ".join([RULES_PAGE] + [k for k in notes if k != RULES_PAGE])
-    if name == "note_delete":
-        return "Torn out." if notes.pop(key, None) is not None else f"There is no page called '{key}'."
-    return "Unknown notebook action."
+            return ", ".join(pages) or "The diary is empty."
+        return ", ".join([RULES_PAGE] + [k for k in pages if k != RULES_PAGE])
+    if name == "diary_delete":
+        return "Torn out." if pages.pop(key, None) is not None else f"There is no page called '{key}'."
+    return "Unknown diary action."
 
 
 # ---------------------------------------------------------------- a step in the life
@@ -459,7 +459,7 @@ def converse(world, a, handle, until, tries):
         for c in reply.get("calls", []):
             result = handle(c["name"], c["args"])
             shown = ", ".join(json.dumps(v, ensure_ascii=False) for v in c["args"].values())
-            kind = "note" if c["name"].startswith("note_") else "act"
+            kind = "diary" if c["name"].startswith("diary_") else "act"
             event(world, a, kind, f"{c['name']}({shown}) → {result}")
             a["messages"].append({"role": "result", "id": c["id"], "text": result})
         # mind only drains during a day: a long think is spent for good, it doesn't come back when the next one is short
@@ -478,12 +478,12 @@ def turn(world, a):
     acted = []
 
     def handle(name, args):
-        if name in WORLD_ACTIONS:                    # one action a step; the notebook is free
+        if name in WORLD_ACTIONS:                    # one action a step; the diary is free
             if acted:
                 return "You already acted this step. Ignored."
             acted.append(name)
             return act(world, a, name, args)
-        return notebook(a, name, args)
+        return diary(a, name, args)
 
     def until(reply):
         if reply.get("text"):
@@ -498,15 +498,15 @@ def turn(world, a):
 def fall_asleep(world, a):
     a["messages"].append({"role": "user", "text": (
         f"You are falling asleep. Everything from today will fade except what you write now. "
-        f"You may still write in the notebook first. Then reply with what you want to remember, "
+        f"You may still write in the diary first. Then reply with what you want to remember, "
         f"in your own words, as plain text, at most {MEMORY_WORDS} words. "
         f"That reply replaces the memory you woke up with.")})
 
     def handle(name, args):
-        return notebook(a, name, args) if name.startswith("note_") else "You are falling asleep. Only the notebook works now."
+        return diary(a, name, args) if name.startswith("diary_") else "You are falling asleep. Only the diary works now."
 
     def until(reply):
-        if reply.get("text", "").strip():            # the memory (possibly after notes in the same reply)
+        if reply.get("text", "").strip():            # the memory (possibly after diary writes in the same reply)
             return True
         if not reply.get("calls"):                   # an empty reply: ask once more
             a["messages"].append({"role": "user", "text": "Now reply with your memory as plain text."})
@@ -555,16 +555,16 @@ def new_name(world):
 
 
 def heir(world, dead):
-    """Someone new wakes up where the dead one fell, remembering nothing, holding their notebook as if it were their own."""
+    """Someone new wakes up where the dead one fell, remembering nothing, holding their diary as if it were their own."""
     name = new_name(world)
     body = next((b for b in reversed(world.get("bodies", [])) if b["name"] == dead["name"]), dead)
     a = {"name": name, "x": body["x"], "y": body["y"], "energy": START_ENERGY, "carry": [],   # wakes beside the body
-         "alive": True, "asleep_until": None, "day": 1, "memory": "", "notes": dict(dead["notes"]),
-         "messages": [], "just_woke": True, "inbox": [], "tokens": 0, "go_sleep": False, "notebook_of": dead["name"]}
+         "alive": True, "asleep_until": None, "day": 1, "memory": "", "diary": dict(dead["diary"]),
+         "messages": [], "just_woke": True, "inbox": [], "tokens": 0, "go_sleep": False, "diary_of": dead["name"]}
     world["agents"].append(a)
     dead.pop("heir_at", None)
     dead["heir"] = name
-    event(world, a, "heir", f"wakes up for the first time at ({a['x']},{a['y']}), holding {dead['name']}'s notebook")
+    event(world, a, "heir", f"wakes up for the first time at ({a['x']},{a['y']}), holding {dead['name']}'s diary")
     wake(world, a)
 
 

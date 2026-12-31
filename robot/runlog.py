@@ -6,7 +6,7 @@ One JSON object per line, in the order the game needed them. Every line has "t",
   {"t": 12, "rand": "step", "v": ...}                        a draw of chance (turn order, food appearing, ...)
   {"t": 12, "agent": "Ada", "reply": {...}, "usage": {...}}  what the model said (thinking included), and its token counts
 
-Everything else (where everyone is, energy, food, notebooks, memories, deaths, what was said) follows from these
+Everything else (where everyone is, energy, food, diaries, memories, deaths, what was said) follows from these
 under the game's rules, so it isn't written down. To continue a run, game.py plays it again from step 0, taking
 each of these from the log instead of making it, and goes live where the log ends. Rules may change between
 sessions, like laws of physics: the past is replayed under the rules in force now. If they now ask for something
