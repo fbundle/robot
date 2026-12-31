@@ -94,7 +94,7 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 | `diary_read` | the page (ending with `(continues on plan_2)` if it goes on) · `There is no page called 'x'.` |
 | `diary_list` / `diary_delete` | page names, or `The diary is empty.` / `Torn out.` |
 
-**At bedtime** (mind at 0%, or it chose `sleep`): `You are falling asleep. Everything from today will fade except what you write now. You may still write in the diary first. Then reply with what you want to remember, in your own words, as plain text, at most 300 words. That reply replaces the memory you woke up with.`
+**At bedtime** (mind at 0%, or it chose `sleep`): `You are falling asleep. Everything from today will fade except what you write now. You may still write in the diary first. Then reply with what you want to remember, in your own words, as plain text, at most 300 words. That reply replaces the memory you woke up with.` It gets up to 4 replies to write it; diary tools work in between. If it uses them all without writing a memory, it passes out and keeps the memory it woke up with.
 
 ## Code
 
@@ -127,7 +127,7 @@ Run the game with `game.py`, and watch it with `web.py` in another terminal:
 
 ```bash
 uv run robot/game.py --ticks 2000      # plays the run, or starts a new world if there is none
-uv run robot/web.py                    # opens http://127.0.0.1:8001 to watch it
+uv run robot/web.py                    # opens http://127.0.0.1:8001; press Load the run to watch it
 ```
 
 Options for `game.py`:
@@ -153,7 +153,7 @@ The page only reads the run log: it shows the run live as `game.py` writes it, a
 - **Selecting an agent** outlines its field of view (solid) and how far its voice carries (dashed), filters the feed to it, and switches the camera to follow it. Click it again to let go. `?sel=Ada` in the address preselects one.
 - **Feed:** deaths, newcomers, and what passed between agents: lines another agent actually heard, with who heard them (Ada → Bo, Cy), and food taken from a sleeper or a body (in red). Talking to nobody and movement are left out; movement is on the map. With an agent selected, the feed shows what it said and what was said to it. Tick **Everything** to see all of it, including moves, diary use, reasoning and sleep.
 - **Side panel:** the living first, with energy, food carried and when it rots, day, mind left today, diary pages, and whose diary a newcomer inherited; below them the dead, one line each, with who got their diary. The **Mind** tab shows the memory it woke up with and its whole diary, live or at any step of a replay.
-- **Buttons:** **Replay** shows the whole game again from step 0, one step per second (or faster or slower), with a slider to jump anywhere and the feed rebuilt to match; **Back to live** returns to the running game. **Music** (off by default) plays a calm chiptune made up in your browser, with new tunes every few rounds. **Voice** (off by default) reads aloud what agents say to each other, as it happens, with a different voice for each agent. Only lines another agent heard are spoken. The world doesn't wait for the voice, so if it falls more than a few lines behind, older lines are skipped. Open the page with `?voice=1` to start with it on. **Reasoning** shows or hides their hidden thinking.
+- **Buttons:** **Replay** shows the whole game again from step 0, one step per second (or 2 s, 0.5 s, 0.25 s or 0.1 s a step), with a slider to jump anywhere and the feed rebuilt to match; **Back to live** returns to the running game. **Music** (off by default) plays a calm chiptune made up in your browser, with new tunes every few rounds. **Voice** (off by default) reads aloud what agents say to each other, as it happens, with a different voice for each agent. Only lines another agent heard are spoken. The world doesn't wait for the voice, so if it falls more than a few lines behind, older lines are skipped. Open the page with `?voice=1` to start with it on. **Reasoning** shows or hides their hidden thinking.
 
 Options: `--port 8002`, and `--no-open` to stop it opening the browser.
 

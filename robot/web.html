@@ -127,7 +127,7 @@
       <button id="rpPlay" title="Play / pause">⏸</button>
       <input id="rpSlider" type="range" min="0" max="0" value="0">
       <span id="rpStep">step 0</span>
-      <select id="rpSpeed" title="How long each step lasts"><option value="1000">1 s / step</option><option value="500">0.5 s</option><option value="250">0.25 s</option><option value="2000">2 s</option></select>
+      <select id="rpSpeed" title="How long each step lasts"><option value="1000">1 s / step</option><option value="500">0.5 s</option><option value="250">0.25 s</option><option value="100">0.1 s</option><option value="2000">2 s</option></select>
       <button id="rpExit">Back to live</button>
     </div>
     <div id="camBar">
@@ -137,7 +137,7 @@
     </div>
     <div id="hover"></div>
     <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = where someone died</span></div>
-    <div id="empty">No world yet.<br><br>Start one with <code>uv run robot/game.py</code>.</div>
+    <div id="empty"></div>
   </section>
   <aside>
     <div id="agents"></div>
@@ -300,7 +300,15 @@ function renderHeader(s) {
     $('#model').textContent = world.model || '';
   }
   const r = s.run, pill = $('#run');
-  if (!r.exists) { pill.textContent = 'no run yet: start one with game.py'; pill.className = 'pill'; }
+  if (!r.loaded) { pill.textContent = 'not loaded'; pill.className = 'pill'; }
+  else if (!r.exists) { pill.textContent = 'no run yet: start one with game.py'; pill.className = 'pill'; }
+  else if (r.loading !== null) { pill.textContent = `reading the log… step ${r.loading}`; pill.className = 'pill'; }
+  if (!world) {
+    const html = !r.loaded ? '<button class="primary" id="loadBtn">Load the run</button><br><br>Reads <code>robot/logs/run.jsonl</code> and follows it from then on.'
+      : !r.exists ? 'No world yet.<br><br>Start one with <code>uv run robot/game.py</code>.'
+      : `Reading the run log… step ${r.loading ?? 0}<br><br>The page plays the whole run once to catch up.`;
+    if ($('#empty').dataset.html !== html) { $('#empty').innerHTML = `<div>${html}</div>`; $('#empty').dataset.html = html; }
+  }
   else if (r.live) { pill.textContent = 'live'; pill.className = 'pill live'; }
   else { pill.textContent = r.tick === null ? 'reading the log…' : `not running · step ${r.tick}`; pill.className = 'pill'; }
 }
@@ -326,7 +334,7 @@ function renderAgents() {
         <span style="width:62px">${+e.toFixed(1)}/${cfg.MAX_ENERGY}</span><div class="bar ${pct < 33 ? 'low' : ''}"><i style="width:${pct}%"></i></div>
         <span title="mind left today: at 0% it falls asleep">mind ${mind}%</span><div class="bar mind" style="max-width:60px"><i style="width:${mind}%"></i></div>
       </div>
-      <div class="bars"><span>${a.carry}/${cfg.CARRY_MAX} food${rots}</span><span style="margin-left:auto">${Object.keys(a.diary).length}/${cfg.DIARY_PAGES} notes</span></div>
+      <div class="bars"><span>${a.carry}/${cfg.CARRY_MAX} food${rots}</span><span style="margin-left:auto">${Object.keys(a.diary).length}/${cfg.DIARY_PAGES} diary pages</span></div>
     </div>`;
   }).join('');
   box.querySelectorAll('.agent').forEach(el => el.onclick = () => select(el.dataset.name));
@@ -747,7 +755,7 @@ window.addEventListener('mousemove', ev => {
 // The whole game again from step 0: the server plays the run log and keeps a snapshot of every step.
 async function startReplay() {
   const r = await (await fetch('/api/replay')).json();
-  if (!r.frames.length) { notice('Nothing to replay yet: this game started before replays were recorded.'); return; }
+  if (!r.frames.length) { notice('Nothing to replay yet.'); return; }
   replay = {frames: r.frames, events: r.events, i: 0, playing: true, timer: null, live: {events, sel}};
   document.body.classList.add('replaying');
   $('#replayBar').classList.add('on');
@@ -910,6 +918,7 @@ function sayNext() {
   };
   speechSynthesis.speak(u);
 }
+document.addEventListener('click', ev => { if (ev.target.id === 'loadBtn') { ev.target.disabled = true; ev.target.textContent = 'Loading…'; fetch('/api/load', {method: 'POST'}); } });
 document.addEventListener('click', () => { if (needClick) { needClick = false; $('#notice').style.display = 'none'; sayNext(); } });
 
 // ------------------------------------------------------------ controls

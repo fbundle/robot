@@ -80,9 +80,9 @@ class Inputs:
     for, the rules changed: cut the log there and go live.
     live=False (a viewer): at the end of the log, wait for game.py to write more."""
 
-    def __init__(self, path, live=True, on_config=None, on_live=None):
+    def __init__(self, path, live=True, on_config=None, on_live=None, on_caught_up=None):
         self.path, self.live = path, live
-        self.on_config, self.on_live = on_config, on_live
+        self.on_config, self.on_live, self.on_caught_up = on_config, on_live, on_caught_up
         self.lines, self.size = read(path)
         self.i = 0
         self.is_live = False
@@ -90,6 +90,8 @@ class Inputs:
 
     def _more(self):
         """Wait for game.py to add lines (a viewer only)."""
+        if self.on_caught_up:               # everything written so far has been played
+            self.on_caught_up()
         while not self.stop:
             try:
                 size = os.path.getsize(self.path)

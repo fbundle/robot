@@ -4,7 +4,7 @@ web.py: watch the robot world in your browser.
 
   uv run robot/web.py
 
-Opens http://127.0.0.1:8001. It only reads the run log (robot/logs/run.jsonl): it shows the run as game.py writes it,
+Opens http://127.0.0.1:8001 and waits: press Load on the page to read the run. It only reads the run log (robot/logs/run.jsonl): it shows the run as game.py writes it,
 and replays it from the start. It never runs or changes the game; start and stop that with game.py.
 """
 import argparse
@@ -30,13 +30,21 @@ class Shadow:
     def __init__(self):
         self.lock = threading.Lock()
         self.gen = 0
+        self.started = False                # nothing is read until the page asks (the Load button)
         self.reset()
+
+    def start(self):
+        with self.lock:
+            if self.started:
+                return
+            self.started = True
         threading.Thread(target=self.run, daemon=True).start()
 
     def reset(self):
         with self.lock:
             self.gen += 1
             self.world, self.frames, self.minds, self.events, self.error = None, [], [], [], None
+            self.ready = False              # still catching up with the log: the page waits instead of showing old steps
 
     def watch(self, world):
         w = shape(json.loads(json.dumps(world)))
@@ -46,6 +54,10 @@ class Shadow:
     def feed(self, e):
         with self.lock:
             self.events.append(e)
+
+    def caught_up(self):
+        with self.lock:
+            self.ready = True
 
     def frame(self, world):
         # each step's minds, kept apart from the frames: shallow copies, so unchanged pages and memories are shared
@@ -62,7 +74,7 @@ class Shadow:
         game.WATCH, game.FEED = self.watch, self.feed
         while True:
             try:
-                game.INPUTS = runlog.Inputs(RUN, live=False, on_config=game.apply_settings)
+                game.INPUTS = runlog.Inputs(RUN, live=False, on_config=game.apply_settings, on_caught_up=self.caught_up)
                 world = game.new_world(game.AGENTS)
                 self.frame(world)
                 while True:
@@ -97,7 +109,15 @@ def shape(w):
 
 def world_state():
     with SHADOW.lock:
-        return SHADOW.world
+        return SHADOW.world if SHADOW.ready else None
+
+
+def loading():
+    """While catching up with the log: the step reached so far, else None."""
+    with SHADOW.lock:
+        if SHADOW.ready or not SHADOW.started:
+            return None
+        return SHADOW.world["tick"] if SHADOW.world else 0
 
 
 def read_mind(i, name):
@@ -108,7 +128,7 @@ def read_mind(i, name):
 
 def read_frames():
     with SHADOW.lock:
-        return list(SHADOW.frames)
+        return list(SHADOW.frames) if SHADOW.ready else []
 
 
 def all_events():
@@ -126,6 +146,8 @@ def read_events(offset):
         reset = gen != SHADOW.gen and offset not in ("0", 0)
         if gen != SHADOW.gen:
             n = 0
+        if not SHADOW.ready:
+            return [], "0", False
         return SHADOW.events[n:], f"{SHADOW.gen}.{len(SHADOW.events)}", reset
 
 
@@ -136,7 +158,8 @@ def run_status():
         fresh = time.time() - os.path.getmtime(RUN) < 15
     except OSError:
         fresh = False
-    return {"live": fresh, "tick": w["tick"] if w else None, "exists": os.path.exists(RUN)}
+    return {"live": fresh, "tick": w["tick"] if w else None, "exists": os.path.exists(RUN), "loading": loading(),
+            "loaded": SHADOW.started}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -172,6 +195,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad request"})
         if url.path == "/api/replay":
             return self.send(200, {"frames": read_frames(), "events": all_events()})
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self.path == "/api/load":               # start reading the run log (it then keeps following it)
+            SHADOW.start()
+            return self.send(200, {"ok": True})
         self.send(404, {"error": "not found"})
 
 

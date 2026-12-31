@@ -517,8 +517,10 @@ def fall_asleep(world, a):
     except RuntimeError as e:
         tell(f"  {a['name']} could not write a memory: {e}")
         reply = None
-    a["memory"] = " ".join((reply or {}).get("text", "").split()[: int(MEMORY_WORDS * 1.5)])  # hard cap
-    event(world, a, "sleep", a["memory"] or "(remembers nothing)")
+    written = " ".join((reply or {}).get("text", "").split()[: int(MEMORY_WORDS * 1.5)])  # hard cap
+    if written:
+        a["memory"] = written
+    event(world, a, "sleep", written or "(passed out before writing a memory: keeps the one it woke up with)")
     tell(f"  {a['name']} falls asleep (day {a['day']}).")
     a.update(asleep_until=world["tick"] + SLEEP_TICKS, messages=[], tokens=0, go_sleep=False)
     a["day"] += 1
