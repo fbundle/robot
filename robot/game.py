@@ -16,7 +16,7 @@ Usage:
   export OPENAI_MODEL=...
   uv run game.py --ticks 2000                        # continues the run in logs/run.jsonl, or starts a new world
   uv run game.py --rewind 407                        # cut the run back to the end of step 407
-  rm -rf logs && uv run game.py                      # start over (AGENTS in config.json, or --agents N)
+  rm -rf logs && uv run game.py                      # start over (AGENTS in config.py, or --agents N)
 
 Output:
   logs/run.jsonl           the whole run as a sequence of events (runlog.py): settings, every change to the
@@ -30,7 +30,7 @@ import random
 import re
 import signal
 
-from config import CONFIG_FILE, load_config
+from config import Config
 from llm import BASE_URL, MODEL, chat, estimate_tokens
 import runlog
 
@@ -47,13 +47,13 @@ DIRS = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0),
 # The system prompt only says who you are. The rules live in the notebook, on a page that can't be changed:
 # knowing them means reading them, and reading costs mind.
 
-# ---------------------------------------------------------------- settings (config.py, config.json)
-CFG = load_config()
+# ---------------------------------------------------------------- settings (config.py)
+CFG = Config()
 SETTINGS = None          # the settings in force, as written in the log
 
 
 def apply_settings(cfg):
-    """Make these the settings in force: from config.json, or from the log while replaying a run."""
+    """Make these the settings in force: from config.py, or from the log while replaying a run."""
     global SETTINGS, SYSTEM, TOOLS
     SETTINGS = dict(cfg)
     c = type(CFG).model_validate(cfg)
@@ -642,8 +642,6 @@ def main():
         dropped = runlog.cut(RUN_FILE, args.rewind)
         print(f"Rewound to the end of step {args.rewind}: dropped {dropped} lines. Run it again to continue from there.")
         return
-    changed = [k for k, v in CFG.model_dump().items() if v != type(CFG)().model_dump()[k]]
-    print(f"Settings: {CONFIG_FILE}" + (f" (changed: {', '.join(changed)})" if changed else " (all defaults)") if os.path.exists(CONFIG_FILE) else "Settings: the defaults (no config.json)")
     now = CFG.model_dump(mode="json")
     logged = {"config": None}
     world = None

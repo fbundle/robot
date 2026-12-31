@@ -20,7 +20,7 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 
 ## Settings
 
-Every setting is a field of the pydantic model `Config` in `config.py`, with its default and a description. `game.py` reads `robot/config.json` every time it starts: leave a setting out, or delete the file, and the default is used; a misspelled or wrongly typed setting is refused. A continued game uses whatever the file says now, so you can change rules between sessions (but not the world size `W`/`H`). Set `"SHOW_RULES": true` to give the agents a read-only `rules` page and tool descriptions instead of nothing.
+Every setting is a field of the pydantic model `Config` in `config.py`, with its default and a description. To change a setting, change its default there. The run log records the settings in force, so a continued game uses the new value from the step it starts at: you can change rules between sessions (but not the world size `W`/`H`). Set `SHOW_RULES` to `True` to give the agents a read-only `rules` page and tool descriptions instead of nothing.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -30,7 +30,7 @@ Every setting is a field of the pydantic model `Config` in `config.py`, with its
 | `START_ENERGY`, `MAX_ENERGY` | 40, 60 | energy at birth / the most it can hold |
 | `MOVE_COST`, `DIAGONAL_EXTRA`, `STILL_COST` | 1, 0.5, 0.5 | energy per step moving / extra for a diagonal / not moving or asleep |
 | `FOOD_VALUE` | 40 | energy one food restores |
-| `FOOD_START`, `FOOD_MAX`, `FOOD_SPAWN`, `FOOD_PILE` | 40, 80, 0.08, [2, 4] | food spots at the start / most spots at once / chance of a new spot each step / food per spot |
+| `FOOD_START`, `FOOD_MAX`, `FOOD_SPAWN`, `FOOD_PILE` | 15, 30, 0.02, [2, 4] | food spots at the start / most spots at once / chance of a new spot each step / food per spot |
 | `CARRY_MAX`, `FOOD_SPOIL` | 5, 50 | food an agent can carry / steps until carried food rots |
 | `CONTEXT_BUDGET`, `TIRED_AT` | 20000, [0.7, 0.85] | tokens of mind per day / when the tired notices come |
 | `SLEEP_TICKS` | 10 | steps a night lasts |
@@ -102,7 +102,6 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 | `runlog.py` | the run log: reading it, replaying from it, writing to it, cutting it |
 | `llm.py` | the game's message format (pydantic) and its translation to an OpenAI-compatible chat API such as DeepSeek's (settings from environment variables) |
 | `config.py` | every setting, as a pydantic model with defaults |
-| `config.json` | your settings, read at every start |
 | `web.py`, `web.html` | the web page |
 
 ## Requirements

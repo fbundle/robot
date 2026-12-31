@@ -1,13 +1,7 @@
-"""config.py: every setting of the world, with its default.
-
-game.py reads robot/config.json when it starts. Any setting left out of the file (or the whole file) keeps the default
-below; a misspelled or wrongly typed setting is refused.
+"""config.py: every setting of the world. To change one, change its default here; the run log records the settings
+in force, so a change takes effect from the step the game next starts at.
 """
-import os
-
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Config(BaseModel):
@@ -24,9 +18,9 @@ class Config(BaseModel):
     DIAGONAL_EXTRA: int | float = Field(0.5, description="extra energy for a diagonal step")
     STILL_COST: int | float = Field(0.5, description="energy for a step spent not moving (waiting, talking, eating, asleep)")
     FOOD_VALUE: int | float = Field(40, description="energy one food restores")
-    FOOD_START: int = Field(40, description="food spots at the start")
-    FOOD_SPAWN: int | float = Field(0.08, description="chance a new food spot appears each step")
-    FOOD_MAX: int = Field(80, description="most food spots on the ground at once")
+    FOOD_START: int = Field(15, description="food spots at the start")
+    FOOD_SPAWN: int | float = Field(0.02, description="chance a new food spot appears each step")
+    FOOD_MAX: int = Field(30, description="most food spots on the ground at once")
     FOOD_PILE: tuple[int, int] = Field((2, 4), description="food in each new spot, lowest and highest")
     CARRY_MAX: int = Field(5, description="food an agent can carry")
     FOOD_SPOIL: int = Field(50, description="steps until carried food rots (food on the ground stays fresh)")
@@ -43,21 +37,3 @@ class Config(BaseModel):
     NAMES: list[str] = Field(["Ada", "Bo", "Cy", "Dee", "Eli", "Fay", "Gus", "Hal"], description="names for the first agents")
     MORE_NAMES: list[str] = Field(["Ivy", "Jo", "Kai", "Lu", "Mo", "Ned", "Ola", "Pim", "Quin", "Rue", "Sol", "Tam", "Uma",
                                     "Vic", "Wren", "Xan", "Yul", "Zed"], description="names for newcomers; after these, names get numbers")
-
-
-def load_config(path=CONFIG_FILE):
-    if not os.path.exists(path):
-        return Config()
-    with open(path) as f:
-        text = f.read()
-    try:
-        return Config.model_validate_json(text)
-    except ValidationError as e:
-        problems = "\n".join(f"  {'.'.join(map(str, err['loc'])) or '(file)'}: {err['msg']}" for err in e.errors())
-        raise SystemExit(f"{path} has a problem:\n{problems}\nSettings are listed in config.py.")
-
-
-def write_defaults(path=CONFIG_FILE):
-    """Write config.json with every default, as a starting point to edit."""
-    with open(path, "w") as f:
-        f.write(Config().model_dump_json(indent=2) + "\n")
