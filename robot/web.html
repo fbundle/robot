@@ -136,7 +136,7 @@
       <button data-mode="agent" title="Follow the selected agent (click an agent first)">👤<span id="camAgent">Agent</span></button>
     </div>
     <div id="hover"></div>
-    <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = where someone died</span></div>
+    <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = where someone died</span><span>square = sight · dashed = voice</span></div>
     <div id="empty"></div>
   </section>
   <aside>
@@ -574,22 +574,21 @@ function draw(now) {
     const mw = cfg.W * cs, mh = cfg.H * cs;
     for (let tx = Math.floor(-ox / mw); tx * mw < -ox + canvas.width; tx++)
       for (let ty = Math.floor(-oy / mh); ty * mh < -oy + canvas.height; ty++) ctx.drawImage(meadow(), tx * mw, ty * mh, mw, mh);
-    // what the selected agent can see, and how far its voice carries
-    const sa = sel && world.agents.find(a => a.name === sel);
-    if (sa && sa.alive) {
-      const p = pos[sa.name], v = cfg.VIEW, h = cfg.HEAR;
-      {
-        const qx = wx(p.dx), qy = wy(p.dy);
-        ctx.fillStyle = 'rgba(255,255,240,.22)'; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 2;
-        ctx.fillRect((qx - v) * cs, (qy - v) * cs, (2 * v + 1) * cs, (2 * v + 1) * cs);
-        ctx.strokeRect((qx - v) * cs, (qy - v) * cs, (2 * v + 1) * cs, (2 * v + 1) * cs);
-        if (h) {
-          ctx.setLineDash([5, 4]); ctx.strokeStyle = 'rgba(196,120,20,.9)';
-          ctx.strokeRect((qx - h) * cs, (qy - h) * cs, (2 * h + 1) * cs, (2 * h + 1) * cs);
-          ctx.setLineDash([]);
-        }
+    // what every awake agent can see (solid square) and how far its voice carries (dashed); the selected one stands out
+    world.agents.forEach((a, i) => {
+      if (!a.alive || a.asleep_until || !pos[a.name]) return;
+      const p = pos[a.name], v = cfg.VIEW, h = cfg.HEAR, mine = a.name === sel;
+      const qx = wx(p.dx), qy = wy(p.dy);
+      ctx.fillStyle = mine ? 'rgba(255,255,240,.24)' : 'rgba(255,255,240,.10)';
+      ctx.fillRect((qx - v) * cs, (qy - v) * cs, (2 * v + 1) * cs, (2 * v + 1) * cs);
+      ctx.strokeStyle = `hsla(${hue(i)} 60% 35% / ${mine ? .95 : .55})`; ctx.lineWidth = mine ? 2.5 : 1.5;
+      ctx.strokeRect((qx - v) * cs, (qy - v) * cs, (2 * v + 1) * cs, (2 * v + 1) * cs);
+      if (h) {
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect((qx - h) * cs, (qy - h) * cs, (2 * h + 1) * cs, (2 * h + 1) * cs);
+        ctx.setLineDash([]);
       }
-    }
+    });
     // footprints
     world.agents.forEach((a, i) => {
       const t = trails[a.name];

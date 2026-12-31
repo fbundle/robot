@@ -21,7 +21,7 @@ class Config(BaseModel):
     FOOD_START: int = Field(15, description="food spots at the start")
     FOOD_SPAWN: int | float = Field(0.1, description="chance a new food spot appears each step")
     FOOD_MAX: int = Field(30, description="most food spots on the ground at once")
-    FOOD_PILE: tuple[int, int] = Field((4, 8), description="food in each new spot, lowest and highest")
+    FOOD_PILE: tuple[int, int] = Field((2, 4), description="food in each new spot, lowest and highest")
     CARRY_MAX: int = Field(5, description="food an agent can carry")
     FOOD_SPOIL: int = Field(50, description="steps until carried food rots (food on the ground stays fresh)")
     CONTEXT_BUDGET: int = Field(20000, description="tokens of mind per day; its thinking stays in mind for the rest of the day")
