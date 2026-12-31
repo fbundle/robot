@@ -73,7 +73,7 @@ RULES_PAGE = "rules"
 RULES = """This is how your existence works:
 - You live in a 2D world of {W}x{H} cells that wraps around: walk off one side and you come back on the opposite side, so it has no edges or corners. Other beings live here too.
 - A step spent moving costs {MOVE_COST} energy ({MOVE_COST_DIAG} diagonally). A step spent not moving (waiting, talking, eating, sleeping...) costs {STILL_COST}. At 0 energy you die, permanently.
-- Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food grows on trees. Each action moves 1 food: pick_tree and pick_ground pick it from a tree or the ground on your cell or next to you (your own cell first), take takes it from someone asleep or dead next to you, and drop puts it on the ground. You can carry at most {CARRY_MAX}. To hand food to someone, drop it where they can pick it up. Food rots {FOOD_SPOIL} steps after it is first picked up, wherever it is after that; food that has never been picked up stays fresh.
+- Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food grows on trees. Each action moves 1 food: pick_tree and pick_ground pick it from a tree or the ground on your cell, take takes it from someone asleep or dead on your cell, and drop puts it on the ground. You can carry at most {CARRY_MAX}. To hand food to someone, drop it where they can pick it up. Food rots {FOOD_SPOIL} steps after it is first picked up, wherever it is after that; food that has never been picked up stays fresh.
 - You can see {VIEW} cells in every direction. Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
 - Each step you take exactly one action: move, eat, pick_tree, pick_ground, take, drop, say, wait, or sleep.
 - Someone who is asleep can't act, hear or see, but things can still be done to them: anyone on their cell or next to them can take food from them, as from the dead. Others can do the same to you while you sleep.
@@ -91,14 +91,13 @@ def tool(name, desc, **params):
 
 S, I = {"type": "string"}, {"type": "integer"}
 
-
 def make_tools():
     return [
         tool("move", "Move one cell." + (" Diagonal moves cost 1.5 energy instead of 1." if SHOW_RULES else ""), direction={"type": "string", "enum": list(DIRS)}),
         tool("eat", "Eat one food you are carrying."),
-        tool("pick_tree", "Pick 1 food from a tree on your cell or next to you."),
-        tool("pick_ground", "Pick up 1 food lying on the ground on your cell or next to you."),
-        tool("take", "Take 1 food from someone asleep or dead on your cell or next to you.", who=S),
+        tool("pick_tree", f"Pick 1 food from a tree on your cell."),
+        tool("pick_ground", f"Pick up 1 food lying on the ground on your cell."),
+        tool("take", f"Take 1 food from someone asleep or dead on your cell.", who=S),
         tool("drop", "Put 1 food on the ground on your cell (the oldest you carry)."),
         tool("say", "Say something out loud." + (f" Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep." if SHOW_RULES else ""), text=S),
         tool("wait", "Do nothing this step."),
@@ -295,11 +294,6 @@ def rot(world, a):
 
 
 # ---------------------------------------------------------------- actions
-def reach(world, a, cells):
-    """The cell within reach (yours, then a neighbor) that has something in `cells`, or None."""
-    near = sorted(((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)), key=lambda d: d != (0, 0))
-    return next((k for dx, dy in near if cells.get(k := f"{(a['x'] + dx) % W},{(a['y'] + dy) % H}")), None)
-
 
 def act(world, a, name, args):
     if name == "move":
@@ -324,18 +318,18 @@ def act(world, a, name, args):
     if name in ("pick_tree", "pick_ground", "take") and len(a["carry"]) >= CARRY_MAX:
         return f"Your hands are full. You can carry {CARRY_MAX} food."
     if name == "pick_tree":                 # fresh food: it starts rotting now
-        k = reach(world, a, world["food"])
-        if not k:
-            return "There is no tree with food on your cell or next to you."
+        k = f"{a['x']},{a['y']}"
+        if not world["food"].get(k):
+            return "There is no tree with food on your cell."
         world["food"][k] -= 1
         if not world["food"][k]:
             del world["food"][k]
         a["carry"].append(world["tick"])
         return f"You picked 1 food from the tree at ({k}). {carrying(world, a)}"
     if name == "pick_ground":               # dropped food, still rotting; the freshest first
-        k = reach(world, a, world["dropped"])
-        if not k:
-            return "There is no food on the ground on your cell or next to you."
+        k = f"{a['x']},{a['y']}"
+        if not world["dropped"].get(k):
+            return "There is no food on the ground on your cell."
         world["dropped"][k].sort()
         a["carry"].append(world["dropped"][k].pop())
         if not world["dropped"][k]:
@@ -347,8 +341,8 @@ def act(world, a, name, args):
         if not b:
             return f"There is no one called {args.get('who')} you can take from."
         whom = b["name"] if b["alive"] else f"{b['name']}'s body"      # death is sleeping forever
-        if dist(a, b) > 1:
-            return f"{whom} is too far away. You must be on the same or a neighboring cell."
+        if (a["x"], a["y"]) != (b["x"], b["y"]):
+            return f"{whom} is too far away. You must be on the same cell."
         if b["alive"] and not b["asleep_until"]:
             return f"{b['name']} is awake. You can only take food from someone who is asleep."
         if not b["carry"]:
