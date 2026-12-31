@@ -390,6 +390,8 @@ const SHAPES = {
           L(1, 'obbbbbbbbbbbbo'), L(1, 'obbbbbbbbbbbbo'), L(1, 'oBBBBBBBBBBBBo'), L(1, 'obbbbbbbbbbbbo'), L(1, 'oooooooooooooo')],
   apple: [L(0, ''), L(0, ''), L(0, ''), L(8, 'll'), L(7, 'tl'), L(5, 'oooooo'), L(4, 'orrrrrro'), L(3, 'orwrrrrrro'), L(3, 'orwrrrrrro'),
           L(3, 'orrrrrrrro'), L(3, 'orrrrrrRro'), L(4, 'orrrrRRo'), L(5, 'oooooo'), L(0, ''), L(0, ''), L(0, '')],
+  fish: ["................", "................", "................", "................", ".....ooooo......", "...ooffffffo..oo", "..offwefffffoofo", ".offfffffffffffo", ".oFfffffffffoofo", "..oFFFfffffo..oo", "...ooFFFFoo.....", ".....ooooo......", "................", "................", "................", "................"],
+  cone: ["................", "................", ".......ll.......", "......oool......", ".....onNnNo.....", "....onNnNnNo....", "....oNnNnNno....", "....onNnNnNo....", "....oNnNnNno....", ".....onNnNo.....", ".....oNnNno.....", "......onNo......", ".......oo.......", "................", "................", "................"],
   grave: [L(0, ''), L(0, ''), L(5, 'oooooo'), L(4, 'oggggggo'), L(3, 'oggggggggo'), L(3, 'ogggGGgggo'), L(3, 'oggGGGGggo'), L(3, 'ogggGGgggo'),
           L(3, 'ogggGGgggo'), L(3, 'oggggggggo'), L(3, 'oggggggggo'), L(3, 'oggggggggo'), L(2, 'ommmmmmmmmmo'), L(1, 'ommmmmmmmmmmmo'), L(1, 'oooooooooooooo'), L(0, '')],
 };
@@ -427,8 +429,9 @@ function sprite(name, i, face) {
   const c = document.createElement('canvas'); c.width = c.height = 16;
   const g = c.getContext('2d');
   let rows, pal = {o: '#2d2a32', e: '#2d2a32', w: '#ffffff', r: '#e2453c', R: '#b52f2a', l: '#4caf50', t: '#7a4a24',
-                   g: '#c9c8c2', G: '#8d8c86', m: '#8a6a45', b: '#a9c3f0', B: '#7d9fe0'};
-  if (name === 'apple' || name === 'grave') rows = SHAPES[name];
+                   g: '#c9c8c2', G: '#8d8c86', m: '#8a6a45', b: '#a9c3f0', B: '#7d9fe0',
+                   f: '#9cc7e6', F: '#5d8fb8', n: '#9a6533', N: '#5e3a1a'};
+  if (['apple', 'fish', 'cone', 'grave'].includes(name)) rows = SHAPES[name];
   else {
     const lk = look(name, i);
     Object.assign(pal, {h: lk.hair, s: lk.skin, c: lk.shirt, d: lk.shade, p: lk.pants, k: '#4a3a30', a: lk.hat, b: lk.shirt, B: lk.shade});
@@ -634,15 +637,16 @@ function draw(now) {
       });
       ctx.globalAlpha = 1;
     });
-    // food: apples, up to three drawn per pile
+    // food: apples, fish in a river, pine cones on a mountain; up to three drawn per pile
     for (const [k, n] of Object.entries(world.food)) {
+      const icon = {river: 'fish', mountain: 'cone'}[(world.terrain || {})[k]] || 'apple';
       let [x, y] = k.split(',').map(Number);
       x = wx(x); y = wy(y);
       if (x < -1 - ox / cs || x > (canvas.width - ox) / cs || y < -1 - oy / cs || y > (canvas.height - oy) / cs) continue;
       const spots = n === 1 ? [[0, 0, 1]] : n === 2 ? [[-.17, .05, .72], [.17, -.05, .72]] : [[-.18, .1, .66], [.18, .1, .66], [0, -.14, .66]];
       for (const [ddx, ddy, sc] of spots) {
         const S = Math.max(cs, 9) * sc * 1.05;
-        ctx.drawImage(sprite('apple'), (x + .5 + ddx) * cs - S / 2, (y + .5 + ddy) * cs - S / 2, S, S);
+        ctx.drawImage(sprite(icon), (x + .5 + ddx) * cs - S / 2, (y + .5 + ddy) * cs - S / 2, S, S);
       }
       if (cs >= 14 && n > 1) badge((x + .9) * cs, (y + .12) * cs, String(n), cs);
     }

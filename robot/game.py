@@ -26,6 +26,7 @@ Output:
 import argparse
 import json
 import os
+import math
 import random
 import re
 import signal
@@ -164,24 +165,44 @@ def make_terrain(seed):
     {cell: "river" | "mountain"}. The same seed always gives the same map, so nothing needs logging."""
     random = __import__("random").Random(seed)
     t = {}
-    for vertical in (True, False):          # one river roughly north-south, one roughly east-west
+    def stamp(cx, cy, r, kind):             # a filled disc
+        for y in range(cy - r, cy + r + 1):
+            for x in range(cx - r, cx + r + 1):
+                k = cell(x, y)
+                if k and (x - cx) ** 2 + (y - cy) ** 2 <= r * r + r:
+                    t.setdefault(f"{k[0]},{k[1]}", kind)
+
+    for vertical in (True, False):          # one river roughly north-south, one roughly east-west, 2 cells wide
         a, b = (W, H) if vertical else (H, W)
-        p = random.randrange(a // 6, a - a // 6)
+        p = random.randrange(a // 6, a - a // 6 - 1)
         for q in range(b):
-            x, y = (p, q) if vertical else (q, p)
-            t[f"{x},{y}"] = "river"
-            p = max(0, min(a - 1, p + random.choice((-1, 0, 0, 1))))
-    for _ in range(4):                      # mountain ranges, kept away from the middle where everyone starts
+            for w in (0, 1):
+                x, y = (p + w, q) if vertical else (q, p + w)
+                k = cell(x, y)
+                if k:
+                    t[f"{k[0]},{k[1]}"] = "river"
+            p = max(0, min(a - 2, p + random.choice((-1, 0, 0, 1))))
+    for _ in range(4):                      # mountain ranges: a winding ridge of overlapping peaks, in one piece
         while True:
             cx, cy = random.randrange(W), random.randrange(H)
-            if max(abs(cx - W // 2), abs(cy - H // 2)) > 8:
+            if max(abs(cx - W // 2), abs(cy - H // 2)) > 10:
                 break
-        rx, ry = random.randint(2, 5), random.randint(2, 4)
-        for y in range(cy - ry, cy + ry + 1):
-            for x in range(cx - rx, cx + rx + 1):
-                k = cell(x, y)
-                if k and ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1 and random.random() < .85:
-                    t.setdefault(f"{k[0]},{k[1]}", "mountain")
+        dx, dy = random.choice(((1, 0), (0, 1), (1, 1), (1, -1)))
+        for _ in range(random.randint(5, 9)):
+            stamp(cx, cy, random.randint(1, 2), "mountain")
+            cx, cy = cx + dx * 2 + random.randint(-1, 1), cy + dy * 2 + random.randint(-1, 1)
+    # no holes: any patch of ground that mountains wall off from the rest of the world becomes mountain too
+    outside, todo = set(), [(x, y) for x in range(W) for y in range(H) if x in (0, W - 1) or y in (0, H - 1)]
+    while todo:
+        x, y = todo.pop()
+        if (x, y) in outside or not (0 <= x < W and 0 <= y < H) or t.get(f"{x},{y}") == "mountain":
+            continue
+        outside.add((x, y))
+        todo += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    for x in range(W):
+        for y in range(H):
+            if (x, y) not in outside and f"{x},{y}" not in t:
+                t[f"{x},{y}"] = "mountain"
     return t
 
 
@@ -190,6 +211,12 @@ def set_map(world):
     if world.get("map", 0) != MAP:
         world["map"] = MAP
         world["terrain"] = make_terrain(MAP) if MAP else {}
+
+
+def compass(dx, dy):
+    """One of 8 directions for an offset (north is up, y smaller)."""
+    names = ("east", "northeast", "north", "northwest", "west", "southwest", "south", "southeast")
+    return names[round(math.atan2(-dy, dx) / (math.pi / 4)) % 8]
 
 
 def terrain_at(world, x, y):
@@ -334,16 +361,19 @@ def observe(world, a):
         lines.append(f"{food_desc(world, xx, yy)[0].upper()}{food_desc(world, xx, yy)[1:]} at ({xx},{yy}): {where(dx, dy)} of you.")
     if not seen and not food_at(world, x, y):
         lines.append(f"You see no food within {v} cells.")
-    for kind in ("river", "mountain"):      # terrain in sight: how much, where it reaches, and the nearest cell
-        cells = [(dx, dy) for dy in range(-v, v + 1) for dx in range(-v, v + 1)
-                 if (dx, dy) != (0, 0) and cell(x + dx, y + dy) and terrain_at(world, *cell(x + dx, y + dy)) == kind]
-        if cells:
-            ndx, ndy = min(cells, key=lambda p: max(abs(p[0]), abs(p[1])))
-            xs = [cell(x + dx, y + dy)[0] for dx, dy in cells]
-            ys = [cell(x + dx, y + dy)[1] for dx, dy in cells]
-            nx, ny = cell(x + ndx, y + ndy)
-            lines.append(f"{'River' if kind == 'river' else 'Mountain'}: {len(cells)} cells in sight, "
-                         f"from x {min(xs)} to {max(xs)} and y {min(ys)} to {max(ys)}; nearest at ({nx},{ny}): {where(ndx, ndy)} of you.")
+    for kind in ("river", "mountain"):      # terrain in sight: grow the radius from 1 until it shows up
+        for r in range(1, v + 1):
+            ways = []
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    k = cell(x + dx, y + dy)
+                    if max(abs(dx), abs(dy)) == r and k and terrain_at(world, *k) == kind and compass(dx, dy) not in ways:
+                        ways.append(compass(dx, dy))
+            if ways:
+                ways.sort(key=("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest").index)
+                and_ = ways[0] if len(ways) == 1 else ", ".join(ways[:-1]) + " and " + ways[-1]
+                lines.append(f"A {kind} {'right beside you' if r == 1 else f'{r} cells away'}, to the {and_}.")
+                break
     if not WRAP:                            # the edge of the world is something you can see
         for name, d in (("west", x), ("east", W - 1 - x), ("north", y), ("south", H - 1 - y)):
             if d < v:
