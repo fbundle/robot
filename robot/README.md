@@ -12,7 +12,7 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 - **Energy:** a step spent moving costs 1 energy (1.5 diagonally); a step spent not moving, including sleeping, costs 0.5. At 0 the agent dies. One food restores 40 energy (max 60; agents start with 40). Food appears on the ground over time, in piles of 2–4, and stays fresh there. At the end of each step, anyone awake on a cell with food picks it up automatically, up to 5 carried. Several agents on one cell get it dealt out like cards (one each in a random order, round after round), so 6 food for 3 agents is 2 each and 5 food is 2, 2, 1. Food rots 50 steps after it's picked up.
 - **Giving and taking:** `give` works on anyone on the same or a neighboring cell, awake or asleep. `take` works only on someone asleep there. The sleeper isn't told; anyone awake who sees it is.
 - **Actions:** one per step: `move` (8 directions), `eat`, `give`, `take`, `say`, `wait` or `sleep`. Notebook use and `run_js` don't take a step.
-- **Mind and sleep:** each agent has a mind of 10k tokens a day, shown every step as a percentage left. Thinking (hidden reasoning included), reading the notebook, and everything it sees and hears use it up. At 0% it falls asleep where it is. It gets "tired" notices at 30% and 15% left, and can sleep earlier. A night lasts 10 steps, and energy keeps draining.
+- **Mind and sleep:** each agent has a mind of 20k tokens a day, shown every step as a percentage left. Thinking (its reasoning, which stays in its conversation for the rest of the day, so it can look back on what it thought), reading the notebook, and everything it sees and hears use it up. At 0% it falls asleep where it is. It gets "tired" notices at 30% and 15% left, and can sleep earlier. A night lasts 10 steps, and energy keeps draining.
 - **Two kinds of memory:**
   - **Memory:** lossy. When it falls asleep, the agent writes what it wants to remember, at most 300 words. That's all it keeps from the day.
   - **Notebook:** lossless. 30 pages of 500 characters that survive sleep exactly as written. Longer text continues on new pages (team, team_2, team_3...).
@@ -33,7 +33,7 @@ Every setting is a field of the pydantic model `Config` in `config.py`, with its
 | `FOOD_VALUE` | 40 | energy one food restores |
 | `FOOD_START`, `FOOD_MAX`, `FOOD_SPAWN`, `FOOD_PILE` | 40, 80, 0.08, [2, 4] | food spots at the start / most spots at once / chance of a new spot each step / food per spot |
 | `CARRY_MAX`, `FOOD_SPOIL` | 5, 50 | food an agent can carry / steps until carried food rots |
-| `CONTEXT_BUDGET`, `TIRED_AT` | 10000, [0.7, 0.85] | tokens of mind per day / when the tired notices come |
+| `CONTEXT_BUDGET`, `TIRED_AT` | 20000, [0.7, 0.85] | tokens of mind per day / when the tired notices come |
 | `SLEEP_TICKS` | 10 | steps a night lasts |
 | `MEMORY_WORDS` | 300 | longest nightly memory |
 | `NOTE_KEYS`, `NOTE_CHARS` | 30, 500 | notebook pages / characters per page |
@@ -186,4 +186,4 @@ Options: `--port 8002`, and `--no-open` to stop it opening the browser.
 
 ## Cost
 
-Every awake agent makes at least one API call per step, and the context grows through the day. 3 agents × 500 steps is roughly 1,500+ calls, which takes about 40 minutes with `deepseek-flash`. For long runs, a local model is the cheap option.
+Every awake agent makes at least one API call per step, and its conversation grows through the day. DeepSeek caches the part of a conversation it has already seen, and cached input costs about 1/50 of fresh input, so each call mostly pays for what's new: the latest step and the thinking. Every 10 steps `game.py` prints a running total (calls, input tokens and how much was cached, output and thinking); it's also kept in `logs/state.json` under `usage`.

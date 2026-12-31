@@ -19,7 +19,7 @@
   ],
   "CARRY_MAX": 5,
   "FOOD_SPOIL": 50,
-  "CONTEXT_BUDGET": 10000,
+  "CONTEXT_BUDGET": 20000,
   "TIRED_AT": [
     0.7,
     0.85

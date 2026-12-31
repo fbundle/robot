@@ -128,6 +128,18 @@ WORLD_ACTIONS = {"move", "eat", "give", "take", "say", "wait", "sleep"}
 
 
 # ---------------------------------------------------------------- logging
+def tally(world, usage):
+    """Running totals of what the model was sent and wrote, for cost: cached input is ~50x cheaper on DeepSeek."""
+    u = world.setdefault("usage", {"calls": 0, "cache_hit": 0, "cache_miss": 0, "output": 0, "reasoning": 0})
+    u["calls"] += 1
+    hit = usage.get("prompt_cache_hit_tokens", 0)
+    u["cache_hit"] += hit
+    u["cache_miss"] += usage.get("prompt_cache_miss_tokens", usage.get("prompt_tokens", 0) - hit)
+    u["output"] += usage.get("completion_tokens", 0)
+    u["reasoning"] += (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+
+
+
 def log(a, text):
     os.makedirs(LOG_DIR, exist_ok=True)
     with open(os.path.join(LOG_DIR, f"{a['name']}.log"), "a") as f:
@@ -499,10 +511,12 @@ def turn(world, a):
         msg = resp["choices"][0]["message"]
         out = assistant_turn(msg)
         calls = out.get("tool_calls", [])
+        thought = msg.get("reasoning_content")
+        if thought:   # its thinking stays in its own conversation (DeepSeek reads reasoning_content back when tools are on)
+            log(a, f"[reasoning] {thought}")
+            event(world, a, "reasoning", thought)
+            out["reasoning_content"] = thought
         a["messages"].append(out)
-        if msg.get("reasoning_content"):  # hidden thinking (DeepSeek and others); logged, not sent back
-            log(a, f"[reasoning] {msg['reasoning_content']}")
-            event(world, a, "reasoning", msg["reasoning_content"])
         if out["content"]:
             log(a, f"[thinks] {out['content']}")
             event(world, a, "think", out["content"])
@@ -532,7 +546,8 @@ def turn(world, a):
             a["messages"].append({"role": "tool", "tool_call_id": c.get("id", ""), "content": result})
 
         usage = resp.get("usage") or {}
-        # thinking counts toward the day, hidden reasoning included: thinking hard makes you tired sooner
+        tally(world, usage)
+        # thinking counts toward the day: what it thinks now, and its earlier thinking that it still holds
         # mind only drains during a day: a long think is spent for good, it doesn't come back when the next one is short
         a["tokens"] = max(a["tokens"], usage.get("total_tokens") or estimate_tokens(a["messages"]))
         if acted or a["tokens"] >= CONTEXT_BUDGET:
@@ -548,7 +563,12 @@ def fall_asleep(world, a):
     memory = ""
     try:
         for _ in range(4):                                   # notebook writes, then the memory
-            out = assistant_turn(chat(msgs, TOOLS)["choices"][0]["message"])
+            resp = chat(msgs, TOOLS)
+            tally(world, resp.get("usage") or {})
+            msg = resp["choices"][0]["message"]
+            out = assistant_turn(msg)
+            if msg.get("reasoning_content"):               # DeepSeek wants its thinking passed back while tools are on
+                out["reasoning_content"] = msg["reasoning_content"]
             msgs.append(out)
             for c in out.get("tool_calls", []):
                 name = c["function"]["name"]
@@ -676,6 +696,15 @@ def save(world):
     os.replace(tmp, STATE_FILE)
 
 
+def cost_line(world):
+    u = world.get("usage")
+    if not u or not u["calls"]:
+        return ""
+    total_in = u["cache_hit"] + u["cache_miss"]
+    return (f"  [{u['calls']} calls, input {total_in:,} tokens ({100 * u['cache_hit'] // max(total_in, 1)}% cached), "
+            f"output {u['output']:,} ({u['reasoning']:,} thinking)]")
+
+
 def status(world):
     parts = []
     for a in world["agents"]:
@@ -725,7 +754,7 @@ def main():
             step(world)
             save(world)
             frame(world)
-            print(status(world))
+            print(status(world) + (cost_line(world) if world["tick"] % 10 == 0 else ""))
             if not HEIR_DELAY and not any(a["alive"] for a in world["agents"]):
                 print("Everyone is dead.")
                 break

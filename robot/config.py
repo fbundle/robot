@@ -30,7 +30,7 @@ class Config(BaseModel):
     FOOD_PILE: tuple[int, int] = Field((2, 4), description="food in each new spot, lowest and highest")
     CARRY_MAX: int = Field(5, description="food an agent can carry")
     FOOD_SPOIL: int = Field(50, description="steps until carried food rots (food on the ground stays fresh)")
-    CONTEXT_BUDGET: int = Field(10000, description="tokens of mind per day, hidden reasoning included")
+    CONTEXT_BUDGET: int = Field(20000, description="tokens of mind per day; its thinking stays in mind for the rest of the day")
     TIRED_AT: tuple[float, float] = Field((0.7, 0.85), description="fractions of the day's mind used when the two tired notices come")
     SLEEP_TICKS: int = Field(10, description="steps a night lasts")
     MEMORY_WORDS: int = Field(300, description="longest nightly memory, in words")
