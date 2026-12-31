@@ -12,10 +12,11 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 
 ## How the world works (hidden from the agents)
 
-- **World:** a 64×64 grid. It wraps around like a torus: walk off one side and you come back on the other, so there are no edges or corners. Several agents can stand on the same cell. Walking across takes about 2.5 days. The first agents start together in the middle. Each agent sees 5 cells in every direction (an 11×11 square), but its voice carries only 2 cells (5×5). Anyone in range who is asleep finds the words when they wake, so talking to a sleeper works like leaving a note.
+- **World:** a 64×64 grid. It has edges: walking into one is refused (*"You can't go west: the world ends there."*), and agents see an edge when it's within sight (*"The world ends 3 cells to the north: nothing lies beyond."*). With `WRAP` on, it wraps around like a torus instead: walk off one side and you come back on the other. Several agents can stand on the same cell. Walking across takes about 2.5 days. The first agents start together in the middle. Each agent sees 5 cells in every direction (an 11×11 square), but its voice carries only 2 cells (5×5). Anyone in range who is asleep finds the words when they wake, so talking to a sleeper works like leaving a note.
 - **Energy:** a step spent moving costs 1 energy (1.5 diagonally); a step spent not moving, including sleeping, costs 0.5. At 0 the agent dies. One food restores 40 energy (max 60; agents start with 40). Food grows on trees: trees with 2–4 food appear over time, and their food stays fresh. Food rots 50 steps after it's first picked up, wherever it is after that: in hand, dropped on the ground, or on a body.
+- **Map:** `MAP` is the world's seed. 0 is the plain meadow. Any other number adds two rivers that cross the world from edge to edge and four mountain ranges, always the same for the same seed. **Rivers:** a step into one costs 2 energy (swimming); trees grow more often near them; and `fish` from a river cell or next to one catches a fish (1 food) one time in five. **Mountains:** a step onto one costs 3 energy (climbing), no trees grow there, and from a mountain you see 10 cells. Agents see rivers and mountains in sight (how many cells, how far they reach, and the nearest one), but nobody tells them what either does. The seed also decides where and when trees grow, so the same seed gives the same world every time.
 - **Food actions**, each moving 1 food: `pick_tree` (from a tree on your cell), `pick_ground` (food lying on the ground on your cell, the freshest first), `take(who)` (from someone asleep or dead on your cell, the freshest first; death is sleeping forever) and `drop` (onto the ground, the oldest you carry). Up to 5 carried. Agents see trees and dropped food separately. A sleeper isn't told when food is taken; anyone awake who sees it is.
-- **Actions:** one per step: `move` (8 directions), `eat`, `pick_tree`, `pick_ground`, `take`, `drop`, `say`, `wait` or `sleep`.
+- **Actions:** one per step: `move` (8 directions), `eat`, `pick_tree`, `pick_ground`, `take`, `drop`, `fish` (on maps with rivers), `say`, `wait` or `sleep`.
 - **Mind and sleep:** each agent has a mind of 20k tokens a day. Neither energy nor mind is ever shown as a number: an agent only feels them when they run low (`You are hungry.`, `You are starving.`, `You are getting tired.`, `You are very tired.`). Thinking (its reasoning, which stays in its conversation for the rest of the day, so it can look back on what it thought), reading the diary, and everything it sees and hears use it up. At 0% it falls asleep where it is. It gets "tired" notices at 30% and 15% left, and can sleep earlier. A night lasts 10 steps, and energy keeps draining.
 - **Two kinds of memory:**
   - **Memory:** lossy. When it falls asleep, the agent writes what it wants to remember, at most 300 words. That's all it keeps from the day.
@@ -31,6 +32,11 @@ Every setting is a field of the pydantic model `Config` in `config.py`, with its
 | `AGENTS` | 3 | agents in a new world (at most `MAX_ALIVE`) |
 | `W`, `H` | 64, 64 | world size (wraps around) |
 | `VIEW`, `HEAR` | 5, 2 | how many cells away an agent sees / is heard |
+| `WRAP` | false | the world wraps around like a torus; false = it has edges |
+| `MAP` | 0 | the world's seed: where and when trees grow, and, for any number but 0, the rivers, mountains and fish. 0 is the plain meadow. The same seed gives the same world |
+| `RIVER_COST`, `MOUNTAIN_COST` | 2, 3 | energy for a step into a river (swimming) / onto a mountain (climbing) |
+| `RIVER_FERTILE`, `FISH_CHANCE` | 0.6, 0.2 | share of new trees that grow near a river / chance that `fish` catches something |
+| `MOUNTAIN_VIEW` | 10 | how far an agent sees while standing on a mountain |
 | `START_ENERGY`, `MAX_ENERGY` | 40, 60 | energy at birth / the most it can hold |
 | `MOVE_COST`, `DIAGONAL_EXTRA`, `STILL_COST` | 1, 0.5, 0.5 | energy per step moving / extra for a diagonal / not moving or asleep |
 | `FOOD_VALUE` | 40 | energy one food restores |

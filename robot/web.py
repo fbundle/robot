@@ -185,7 +185,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             events, offset, reset = read_events(offset)
             return self.send(200, {
                 "world": world_state(), "events": events, "offset": offset, "reset": reset, "run": run_status(),
-                "config": dict(W=game.W, H=game.H, VIEW=game.VIEW, HEAR=game.HEAR, MAX_ENERGY=game.MAX_ENERGY, CARRY_MAX=game.CARRY_MAX,
+                "config": dict(W=game.W, H=game.H, WRAP=game.WRAP, MAP=game.MAP, MOUNTAIN_VIEW=game.MOUNTAIN_VIEW, VIEW=game.VIEW, HEAR=game.HEAR, MAX_ENERGY=game.MAX_ENERGY, CARRY_MAX=game.CARRY_MAX,
                                CONTEXT_BUDGET=game.CONTEXT_BUDGET, DIARY_PAGES=game.DIARY_PAGES, FOOD_SPOIL=game.FOOD_SPOIL)})
         if url.path == "/api/mind":
             q = urllib.parse.parse_qs(url.query)

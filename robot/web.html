@@ -136,7 +136,7 @@
       <button data-mode="agent" title="Follow the selected agent (click an agent first)">👤<span id="camAgent">Agent</span></button>
     </div>
     <div id="hover"></div>
-    <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = where someone died</span><span>square = sight · dashed = voice</span></div>
+    <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = where someone died</span><span>square = sight · dashed = voice</span><span>blue = river · grey = mountain</span></div>
     <div id="empty"></div>
   </section>
   <aside>
@@ -227,8 +227,7 @@ function applyWorld(w) {
           (trails[a.name] ||= []).push([p.x, p.y]);
           if (trails[a.name].length > 80) trails[a.name].shift();
           const W = cfg ? cfg.W : 1e9, H = cfg ? cfg.H : 1e9;
-          const wr = (d, n) => { d = ((d % n) + n) % n; return d > n / 2 ? d - n : d; };
-          const mx = wr(a.x - p.x, W), my = wr(a.y - p.y, H);
+          const mx = wrapd(a.x - p.x, W), my = wrapd(a.y - p.y, H);
           p.face = Math.abs(mx) > Math.abs(my) ? (mx > 0 ? 'right' : 'left') : (my > 0 ? 'down' : 'up');
           const jumped = Math.abs(a.x - p.x) > 1 || Math.abs(a.y - p.y) > 1;   // went off one side, on at the other
           p.fx = jumped ? a.x : p.dx ?? p.x; p.fy = jumped ? a.y : p.dy ?? p.y; p.x = a.x; p.y = a.y; p.t = performance.now();
@@ -504,6 +503,28 @@ function meadow() {   // a meadow with no visible cells: smooth patches, dithere
   }
   return meadowCanvas = c;
 }
+// rivers and mountains (MAP 2), painted once onto a layer the size of the meadow
+let terrainKey = null, terrainCanvas = null;
+function terrainLayer() {
+  const t = world.terrain || {}, key = Object.keys(t).length + ':' + cfg.W;
+  if (terrainCanvas && terrainKey === key) return terrainCanvas;
+  terrainKey = key;
+  terrainCanvas = document.createElement('canvas');
+  terrainCanvas.width = cfg.W * 16; terrainCanvas.height = cfg.H * 16;
+  const g = terrainCanvas.getContext('2d');
+  for (const [k, kind] of Object.entries(t)) {
+    const [x, y] = k.split(',').map(Number), px = x * 16, py = y * 16;
+    if (kind === 'river') {
+      g.fillStyle = '#5b9bd5'; g.fillRect(px, py, 16, 16);
+      g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(px + 3, py + 5, 6, 1); g.fillRect(px + 8, py + 11, 5, 1);
+    } else {
+      g.fillStyle = '#9b8f7e'; g.fillRect(px, py, 16, 16);
+      g.fillStyle = '#7a6f60'; g.beginPath(); g.moveTo(px + 2, py + 14); g.lineTo(px + 8, py + 3); g.lineTo(px + 14, py + 14); g.fill();
+      g.fillStyle = '#f4f1ea'; g.beginPath(); g.moveTo(px + 6, py + 7); g.lineTo(px + 8, py + 3); g.lineTo(px + 10, py + 7); g.fill();
+    }
+  }
+  return terrainCanvas;
+}
 function label(text, x, y, fill) {
   ctx.font = '700 12px -apple-system, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
   ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineJoin = 'round';
@@ -518,7 +539,9 @@ function badge(x, y, text, cs) {
 }
 
 // ------------------------------------------------------------ the map
-const wrapd = (d, n) => { d = ((d % n) + n) % n; return d > n / 2 ? d - n : d; };
+const wraps = () => !cfg || cfg.WRAP !== false;    // the world wraps around; else it has edges
+const wrapd = (d, n) => { if (!wraps()) return d; d = ((d % n) + n) % n; return d > n / 2 ? d - n : d; };
+const around = (v, n) => wraps() ? ((v % n) + n) % n : v;
 // The camera: with Follow on it frames everyone alive (or the selected agent), moving and zooming smoothly.
 // Scrolling or dragging takes over by hand and turns Follow off.
 function cameraTarget() {
@@ -529,6 +552,7 @@ function cameraTarget() {
   if (!group.length) return {x: W / 2, y: H / 2, cs: whole};
   // the middle of the group on a world that wraps: average the positions as angles around each axis
   const mean = (vals, n) => {
+    if (!wraps()) return vals.reduce((s, v) => s + v, 0) / vals.length;
     const a = vals.reduce(([c, si], v) => [c + Math.cos(2 * Math.PI * v / n), si + Math.sin(2 * Math.PI * v / n)], [0, 0]);
     return ((Math.atan2(a[1], a[0]) / (2 * Math.PI) * n) + n) % n;
   };
@@ -545,8 +569,8 @@ function view(now = performance.now()) {
   const t = free ? {x: cam.x, y: cam.y, cs: manualCs ?? cam.cs} : cameraTarget();
   if (!cam) cam = {...t};
   const k = 1 - Math.exp(-Math.min(100, now - lastFrame || 16) / 450);   // ease toward the target
-  cam.x = ((cam.x + wrapd(t.x - cam.x, W) * k) % W + W) % W;
-  cam.y = ((cam.y + wrapd(t.y - cam.y, H) * k) % H + H) % H;
+  cam.x = around(cam.x + wrapd(t.x - cam.x, W) * k, W);
+  cam.y = around(cam.y + wrapd(t.y - cam.y, H) * k, H);
   cam.cs = Math.exp(Math.log(cam.cs) + (Math.log(t.cs) - Math.log(cam.cs)) * k);
   return {cs: cam.cs, ox: canvas.width / 2 - cam.x * cam.cs, oy: canvas.height / 2 - cam.y * cam.cs};
 }
@@ -572,12 +596,19 @@ function draw(now) {
     ctx.imageSmoothingEnabled = false;
     // ground: the meadow, tiled so the world wraps on screen too
     const mw = cfg.W * cs, mh = cfg.H * cs;
-    for (let tx = Math.floor(-ox / mw); tx * mw < -ox + canvas.width; tx++)
-      for (let ty = Math.floor(-oy / mh); ty * mh < -oy + canvas.height; ty++) ctx.drawImage(meadow(), tx * mw, ty * mh, mw, mh);
+    if (wraps()) {
+      for (let tx = Math.floor(-ox / mw); tx * mw < -ox + canvas.width; tx++)
+        for (let ty = Math.floor(-oy / mh); ty * mh < -oy + canvas.height; ty++) { ctx.drawImage(meadow(), tx * mw, ty * mh, mw, mh); ctx.drawImage(terrainLayer(), tx * mw, ty * mh, mw, mh); }
+    } else {                                // one meadow, and nothing beyond its edges
+      ctx.fillStyle = '#3d4a3a'; ctx.fillRect(-ox, -oy, canvas.width, canvas.height);
+      ctx.drawImage(meadow(), 0, 0, mw, mh); ctx.drawImage(terrainLayer(), 0, 0, mw, mh);
+      ctx.strokeStyle = 'rgba(40,30,20,.8)'; ctx.lineWidth = 3; ctx.strokeRect(0, 0, mw, mh);
+    }
     // what every awake agent can see (solid square) and how far its voice carries (dashed); the selected one stands out
     world.agents.forEach((a, i) => {
       if (!a.alive || a.asleep_until || !pos[a.name]) return;
-      const p = pos[a.name], v = cfg.VIEW, h = cfg.HEAR, mine = a.name === sel;
+      const p = pos[a.name], h = cfg.HEAR, mine = a.name === sel;
+      const v = (world.terrain || {})[`${a.x},${a.y}`] === 'mountain' ? cfg.MOUNTAIN_VIEW : cfg.VIEW;   // a mountain is a lookout
       const qx = wx(p.dx), qy = wy(p.dy);
       ctx.fillStyle = mine ? 'rgba(255,255,240,.24)' : 'rgba(255,255,240,.10)';
       ctx.fillRect((qx - v) * cs, (qy - v) * cs, (2 * v + 1) * cs, (2 * v + 1) * cs);
@@ -746,7 +777,7 @@ window.addEventListener('mousemove', ev => {
   const dpr = window.devicePixelRatio || 1, dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
   if (!drag.moved && Math.hypot(dx, dy) < 4) return;
   drag.moved = true; takeOver(); manualCs ??= cam.cs;
-  cam.x = ((cam.x - dx * dpr / cam.cs) % cfg.W + cfg.W) % cfg.W; cam.y = ((cam.y - dy * dpr / cam.cs) % cfg.H + cfg.H) % cfg.H;
+  cam.x = around(cam.x - dx * dpr / cam.cs, cfg.W); cam.y = around(cam.y - dy * dpr / cam.cs, cfg.H);
   drag.x = ev.clientX; drag.y = ev.clientY;
 });
 

@@ -71,10 +71,10 @@ SYSTEM_HIDDEN = "You are {name}."            # nothing else: the diary is found 
 RULES_PAGE = "rules"
 
 RULES = """This is how your existence works:
-- You live in a 2D world of {W}x{H} cells that wraps around: walk off one side and you come back on the opposite side, so it has no edges or corners. Other beings live here too.
+- You live in a 2D world of {W}x{H} cells{shape}. Other beings live here too.
 - A step spent moving costs {MOVE_COST} energy ({MOVE_COST_DIAG} diagonally). A step spent not moving (waiting, talking, eating, sleeping...) costs {STILL_COST}. At 0 energy you die, permanently.
 - Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food grows on trees. Each action moves 1 food: pick_tree and pick_ground pick it from a tree or the ground on your cell, take takes it from someone asleep or dead on your cell, and drop puts it on the ground. You can carry at most {CARRY_MAX}. To hand food to someone, drop it where they can pick it up. Food rots {FOOD_SPOIL} steps after it is first picked up, wherever it is after that; food that has never been picked up stays fresh.
-- You can see {VIEW} cells in every direction. Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
+- You can see {VIEW} cells in every direction.{terrain} Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
 - Each step you take exactly one action: move, eat, pick_tree, pick_ground, take, drop, say, wait, or sleep.
 - Someone who is asleep can't act, hear or see, but things can still be done to them: anyone on their cell can take food from them, as from the dead. Others can do the same to you while you sleep.
 - Your mind starts each day at 100% and drains as you use it: thinking, reading the diary, and everything you see and hear all cost mind. At 0% mind you fall asleep, wherever you are. You may also choose to sleep earlier.
@@ -99,6 +99,7 @@ def make_tools():
         tool("pick_ground", f"Pick up 1 food lying on the ground on your cell."),
         tool("take", f"Take 1 food from someone asleep or dead on your cell.", who=S),
         tool("drop", "Put 1 food on the ground on your cell (the oldest you carry)."),
+        *([tool("fish", "Try to catch a fish (1 food) in a river on your cell or next to you. It doesn't always work.")] if MAP else []),
         tool("say", "Say something out loud." + (f" Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep." if SHOW_RULES else ""), text=S),
         tool("wait", "Do nothing this step."),
         tool("sleep", "Go to sleep now."),
@@ -110,7 +111,7 @@ def make_tools():
 
 
 apply_settings(CFG.model_dump(mode="json"))
-WORLD_ACTIONS = {"move", "eat", "pick_tree", "pick_ground", "take", "drop", "say", "wait", "sleep"}
+WORLD_ACTIONS = {"move", "eat", "pick_tree", "pick_ground", "take", "drop", "fish", "say", "wait", "sleep"}
 
 
 # ---------------------------------------------------------------- logging
@@ -158,17 +159,74 @@ def ask(world, a):
     return reply, usage
 
 
+def make_terrain(seed):
+    """The map from its seed: rivers that cross the world from edge to edge, and mountain ranges.
+    {cell: "river" | "mountain"}. The same seed always gives the same map, so nothing needs logging."""
+    random = __import__("random").Random(seed)
+    t = {}
+    for vertical in (True, False):          # one river roughly north-south, one roughly east-west
+        a, b = (W, H) if vertical else (H, W)
+        p = random.randrange(a // 6, a - a // 6)
+        for q in range(b):
+            x, y = (p, q) if vertical else (q, p)
+            t[f"{x},{y}"] = "river"
+            p = max(0, min(a - 1, p + random.choice((-1, 0, 0, 1))))
+    for _ in range(4):                      # mountain ranges, kept away from the middle where everyone starts
+        while True:
+            cx, cy = random.randrange(W), random.randrange(H)
+            if max(abs(cx - W // 2), abs(cy - H // 2)) > 8:
+                break
+        rx, ry = random.randint(2, 5), random.randint(2, 4)
+        for y in range(cy - ry, cy + ry + 1):
+            for x in range(cx - rx, cx + rx + 1):
+                k = cell(x, y)
+                if k and ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1 and random.random() < .85:
+                    t.setdefault(f"{k[0]},{k[1]}", "mountain")
+    return t
+
+
+def set_map(world):
+    """The map in force: MAP 0 is the plain meadow, any other number the seed of rivers and mountains."""
+    if world.get("map", 0) != MAP:
+        world["map"] = MAP
+        world["terrain"] = make_terrain(MAP) if MAP else {}
+
+
+def terrain_at(world, x, y):
+    return world.get("terrain", {}).get(f"{x},{y}")
+
+
+def seeded(*key):
+    """Chance that belongs to the world, from its seed (MAP): the same seed, step and key always give the same draw."""
+    return random.Random(":".join(map(str, (MAP,) + key)))
+
+
+def tree_cell(world, rng):
+    """Where a new tree grows: not in a river or on a mountain; often near a river, which is fertile."""
+    rivers = [k for k, v in world.get("terrain", {}).items() if v == "river"]
+    for _ in range(100):
+        if rivers and rng.random() < RIVER_FERTILE:
+            rx, ry = map(int, rng.choice(rivers).split(","))
+            k = cell(rx + rng.randint(-2, 2), ry + rng.randint(-2, 2))
+        else:
+            k = (rng.randrange(W), rng.randrange(H))
+        if k and not terrain_at(world, *k):
+            return f"{k[0]},{k[1]}"
+    return f"{rng.randrange(W)},{rng.randrange(H)}"
+
+
 def new_world(n_agents):
     world = {"tick": 0, "food": {}, "dropped": {}, "agents": [], "bodies": []}
+    set_map(world)
 
     def make():
         # everyone starts together in the middle, within earshot, so they can plan before splitting up
         cells = random.sample([(W // 2 + dx, H // 2 + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)], n_agents)
-        food = {}
+        food, rng = {}, seeded("start")      # the first trees come from the world's seed
         for _ in range(FOOD_START):
             if len(food) < FOOD_MAX:
-                k = f"{random.randrange(W)},{random.randrange(H)}"
-                food[k] = food.get(k, 0) + random.randint(*FOOD_PILE)
+                k = tree_cell(world, rng)
+                food[k] = food.get(k, 0) + rng.randint(*FOOD_PILE)
         return {"agents": cells, "food": food}
     start = draw(world, "start", make)
     world["food"] = dict(start["food"])
@@ -190,14 +248,17 @@ def rules_text():
                          MAX_ENERGY=MAX_ENERGY, DIARY_PAGES=DIARY_PAGES, DIARY_CHARS=DIARY_CHARS,
                          CARRY_MAX=CARRY_MAX, FOOD_SPOIL=FOOD_SPOIL, SLEEP_TICKS=SLEEP_TICKS, VIEW=VIEW, HEAR=HEAR,
                          MOVE_COST=f"{MOVE_COST:g}", MOVE_COST_DIAG=f"{MOVE_COST + DIAGONAL_EXTRA:g}", STILL_COST=f"{STILL_COST:g}",
+                         terrain=(f" Rivers and mountains cross the world: swimming a river cell costs {RIVER_COST:g} energy, trees grow more often near rivers, and you can fish in a river beside you; climbing onto a mountain cell costs {MOUNTAIN_COST:g} energy, no trees grow there, and from a mountain you see {MOUNTAIN_VIEW} cells." if MAP else ""),
+                         shape=" that wraps around: walk off one side and you come back on the opposite side, so it has no edges or corners" if WRAP else " with edges you cannot cross",
 )
 
 
 def new_pile(world):
     """Where food appears this step, if it does: [cell, amount] or None."""
-    if random.random() >= FOOD_SPAWN or len(world["food"]) >= FOOD_MAX:
+    rng = seeded("tree", world["tick"])     # from the world's seed
+    if rng.random() >= FOOD_SPAWN or len(world["food"]) >= FOOD_MAX:
         return None
-    return [f"{random.randrange(W)},{random.randrange(H)}", random.randint(*FOOD_PILE)]
+    return [tree_cell(world, rng), rng.randint(*FOOD_PILE)]
 
 
 def food_at(world, x, y):
@@ -214,9 +275,18 @@ def food_desc(world, x, y):
 
 
 def wrap(d, size):
-    """The shortest way across a world that wraps around: -size/2 < d <= size/2."""
+    """The shortest way across: around the world if it wraps (-size/2 < d <= size/2), else straight."""
+    if not WRAP:
+        return d
     d %= size
     return d - size if d > size // 2 else d
+
+
+def cell(x, y):
+    """The cell at (x, y), wrapped around if the world wraps; None past an edge."""
+    if WRAP:
+        return x % W, y % H
+    return (x, y) if 0 <= x < W and 0 <= y < H else None
 
 
 def delta(a, b):
@@ -241,26 +311,44 @@ def observe(world, a):
             f"{abs(dx)} {'east' if dx > 0 else 'west'}" if dx else "",
             f"{abs(dy)} {'south' if dy > 0 else 'north'}" if dy else ""] if p) or "on your cell"
 
-    lines = [f"Step {world['tick']}. You are at ({x},{y}). "
+    here = terrain_at(world, x, y)
+    v = MOUNTAIN_VIEW if here == "mountain" else VIEW     # a mountain is a lookout
+    lines = [f"Step {world['tick']}. You are at ({x},{y})"
+             + {"mountain": ", on a mountain", "river": ", in a river"}.get(here, "") + ". "
              + carrying(world, a)]
     # what it can see, nearest first: people, then food
     for b in sorted(others(world, a), key=lambda b: dist(a, b)):
-        if b["alive"] and dist(a, b) <= VIEW:
+        if b["alive"] and dist(a, b) <= v:
             state = "asleep" if b["asleep_until"] else "awake"
             lines.append(f"{b['name']} is {where(*delta(a, b))} at ({b['x']},{b['y']}) ({state}).")
     for body in world.get("bodies", []):
-        if dist(a, body) <= VIEW:
+        if dist(a, body) <= v:
             lines.append(f"The body of {body['name']} lies {where(*delta(a, body))} at ({body['x']},{body['y']}).")
     if food_at(world, x, y):
         lines.append(f"On your cell: {food_desc(world, x, y)}.")
-    seen = sorted(((dx, dy) for dy in range(-VIEW, VIEW + 1) for dx in range(-VIEW, VIEW + 1)
-                   if (dx, dy) != (0, 0) and food_at(world, (x + dx) % W, (y + dy) % H)),
+    seen = sorted(((dx, dy) for dy in range(-v, v + 1) for dx in range(-v, v + 1)
+                   if (dx, dy) != (0, 0) and cell(x + dx, y + dy) and food_at(world, *cell(x + dx, y + dy))),
                   key=lambda p: max(abs(p[0]), abs(p[1])))
     for dx, dy in seen:
-        xx, yy = (x + dx) % W, (y + dy) % H
+        xx, yy = cell(x + dx, y + dy)
         lines.append(f"{food_desc(world, xx, yy)[0].upper()}{food_desc(world, xx, yy)[1:]} at ({xx},{yy}): {where(dx, dy)} of you.")
     if not seen and not food_at(world, x, y):
-        lines.append(f"You see no food within {VIEW} cells.")
+        lines.append(f"You see no food within {v} cells.")
+    for kind in ("river", "mountain"):      # terrain in sight: how much, where it reaches, and the nearest cell
+        cells = [(dx, dy) for dy in range(-v, v + 1) for dx in range(-v, v + 1)
+                 if (dx, dy) != (0, 0) and cell(x + dx, y + dy) and terrain_at(world, *cell(x + dx, y + dy)) == kind]
+        if cells:
+            ndx, ndy = min(cells, key=lambda p: max(abs(p[0]), abs(p[1])))
+            xs = [cell(x + dx, y + dy)[0] for dx, dy in cells]
+            ys = [cell(x + dx, y + dy)[1] for dx, dy in cells]
+            nx, ny = cell(x + ndx, y + ndy)
+            lines.append(f"{'River' if kind == 'river' else 'Mountain'}: {len(cells)} cells in sight, "
+                         f"from x {min(xs)} to {max(xs)} and y {min(ys)} to {max(ys)}; nearest at ({nx},{ny}): {where(ndx, ndy)} of you.")
+    if not WRAP:                            # the edge of the world is something you can see
+        for name, d in (("west", x), ("east", W - 1 - x), ("north", y), ("south", H - 1 - y)):
+            if d < v:
+                lines.append(f"The world ends {d + 1} cell{'s' if d else ''} to the {name}: nothing lies beyond." if d
+                             else f"The world ends right beside you to the {name}: nothing lies beyond.")
     if a["inbox"]:
         lines.append("")
         lines.extend(a["inbox"])
@@ -300,13 +388,19 @@ def act(world, a, name, args):
         d = DIRS.get(str(args.get("direction", "")).lower())
         if not d:
             return "Unknown direction. Use north, south, east, west, northeast, northwest, southeast or southwest."
-        nx, ny = (a["x"] + d[0]) % W, (a["y"] + d[1]) % H
+        to = cell(a["x"] + d[0], a["y"] + d[1])
+        if not to:
+            return f"You can't go {args['direction']}: the world ends there."
+        nx, ny = to
         a["x"], a["y"] = nx, ny
         a["moved"] = True
         if d[0] and d[1]:
             a["energy"] -= DIAGONAL_EXTRA
+        ground = terrain_at(world, nx, ny)
+        a["energy"] -= {"river": RIVER_COST, "mountain": MOUNTAIN_COST}.get(ground, MOVE_COST) - MOVE_COST
+        verb = {"river": "swam", "mountain": "climbed"}.get(ground, "moved")
         here = food_desc(world, nx, ny)
-        return f"You moved {args['direction']}." + (f" Here: {here}." if here else "")
+        return f"You {verb} {args['direction']}." + (f" Here: {here}." if here else "")
     if name == "eat":
         if not a["carry"]:
             return "You aren't carrying any food."
@@ -315,7 +409,7 @@ def act(world, a, name, args):
         full = a["energy"] + FOOD_VALUE >= MAX_ENERGY
         a["energy"] = min(MAX_ENERGY, a["energy"] + FOOD_VALUE)
         return "You ate. You feel full." if full else "You ate."
-    if name in ("pick_tree", "pick_ground", "take") and len(a["carry"]) >= CARRY_MAX:
+    if name in ("pick_tree", "pick_ground", "take", "fish") and len(a["carry"]) >= CARRY_MAX:
         return f"Your hands are full. You can carry {CARRY_MAX} food."
     if name == "pick_tree":                 # fresh food: it starts rotting now
         k = f"{a['x']},{a['y']}"
@@ -353,6 +447,14 @@ def act(world, a, name, args):
             if c is not b and c["alive"] and not c["asleep_until"] and dist(a, c) <= VIEW:
                 c["inbox"].append(f"You see {a['name']} take 1 food from {whom}.")
         return f"You took 1 food from {whom}. {carrying(world, a)}"
+    if name == "fish" and MAP:              # from a river on your cell or next to it; the catch is the world's chance
+        near = [cell(a["x"] + dx, a["y"] + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
+        if not any(k and terrain_at(world, *k) == "river" for k in near):
+            return "There is no river on your cell or next to you."
+        if seeded("fish", world["tick"], a["name"]).random() >= FISH_CHANCE:
+            return "You fished but caught nothing."
+        a["carry"].append(world["tick"])
+        return f"You caught a fish. {carrying(world, a)}"
     if name == "drop":                      # one piece, the oldest; it keeps rotting on the ground
         if not a["carry"]:
             return "You have no food to drop."
@@ -566,6 +668,7 @@ def heir(world, dead):
 
 def step(world):
     world["tick"] += 1
+    set_map(world)
     for a in list(world["agents"]):
         if (not a["alive"] and a.get("heir_at") and world["tick"] >= a["heir_at"]
                 and sum(b["alive"] for b in world["agents"]) < MAX_ALIVE):
