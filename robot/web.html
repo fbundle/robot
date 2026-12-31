@@ -748,7 +748,7 @@ window.addEventListener('mousemove', ev => {
 });
 
 // ------------------------------------------------------------ replay
-// The whole game again from step 0, from logs/frames.jsonl (one snapshot per step) and the event log.
+// The whole game again from step 0: the server plays the run log and keeps a snapshot of every step.
 async function startReplay() {
   const r = await (await fetch('/api/replay')).json();
   if (!r.frames.length) { notice('Nothing to replay yet: this game started before replays were recorded.'); return; }

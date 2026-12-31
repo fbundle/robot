@@ -14,13 +14,14 @@ Usage:
   export OPENAI_BASE_URL=http://localhost:11434/v1   # any OpenAI-compatible server
   export OPENAI_API_KEY=...                          # if needed
   export OPENAI_MODEL=...
-  uv run game.py --ticks 2000                        # continues logs/state.json, or starts a new world if there is none
+  uv run game.py --ticks 2000                        # continues the run in logs/run.jsonl, or starts a new world
+  uv run game.py --rewind 407                        # cut the run back to the end of step 407
   rm -rf logs && uv run game.py                      # start over (AGENTS in config.json, or --agents N)
 
 Output:
-  logs/state.json          full world + agent state (pause/resume)
-  logs/<name>.log          everything the agent saw, thought, and did
-  logs/<name>.memories.md  each night's compressed memory
+  logs/run.jsonl           the whole run as a sequence of events (runlog.py): settings, every change to the
+                           world and to each agent (conversations with their thinking, notes, memories), and the
+                           feed. Continuing rebuilds the world from it; rewinding is cutting it.
 """
 import argparse
 import json
@@ -32,12 +33,15 @@ import signal
 import subprocess
 
 from config import CONFIG_FILE, load_config
-from llm import BASE_URL, MODEL, assistant_turn, chat, estimate_tokens
+from llm import BASE_URL, MODEL, chat, estimate_tokens
+import runlog
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOG_DIR = os.path.join(HERE, "logs")                 # everything a run produces lives here, the saved world included
-STATE_FILE = os.path.join(LOG_DIR, "state.json")
+LOG_DIR = os.path.join(HERE, "logs")
+RUN_FILE = os.path.join(LOG_DIR, "run.jsonl")        # the run: only what the game can't work out itself (runlog.py)
+INPUTS = None                                        # runlog.Inputs: the log, replayed and then added to
+WATCH = None                                         # set by a viewer (web.py) to see the world after each turn
 
 DIRS = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0),
         "northeast": (1, -1), "northwest": (-1, -1), "southeast": (1, 1), "southwest": (-1, 1)}
@@ -47,43 +51,27 @@ DIRS = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0),
 
 # ---------------------------------------------------------------- settings (config.py, config.json)
 CFG = load_config()
-AGENTS = CFG.AGENTS
-W = CFG.W
-H = CFG.H
-VIEW = CFG.VIEW
-HEAR = CFG.HEAR
-START_ENERGY = CFG.START_ENERGY
-MAX_ENERGY = CFG.MAX_ENERGY
-MOVE_COST = CFG.MOVE_COST
-DIAGONAL_EXTRA = CFG.DIAGONAL_EXTRA
-STILL_COST = CFG.STILL_COST
-FOOD_VALUE = CFG.FOOD_VALUE
-FOOD_START = CFG.FOOD_START
-FOOD_SPAWN = CFG.FOOD_SPAWN
-FOOD_MAX = CFG.FOOD_MAX
-FOOD_PILE = CFG.FOOD_PILE
-CARRY_MAX = CFG.CARRY_MAX
-FOOD_SPOIL = CFG.FOOD_SPOIL
-CONTEXT_BUDGET = CFG.CONTEXT_BUDGET
-TIRED_AT = CFG.TIRED_AT
-SLEEP_TICKS = CFG.SLEEP_TICKS
-MEMORY_WORDS = CFG.MEMORY_WORDS
-NOTE_KEYS = CFG.NOTE_KEYS
-NOTE_CHARS = CFG.NOTE_CHARS
-HEIR_DELAY = CFG.HEIR_DELAY
-MAX_ALIVE = CFG.MAX_ALIVE
-INNER_CALLS = CFG.INNER_CALLS
-JS_TIMEOUT = CFG.JS_TIMEOUT
-JS_OUTPUT = CFG.JS_OUTPUT
-SHOW_RULES = CFG.SHOW_RULES
-NAMES = CFG.NAMES
-MORE_NAMES = CFG.MORE_NAMES
+SETTINGS = None          # the settings in force, as written in the log
 
-SYSTEM = ("""You are {name}.
 
-You have a private notebook (note_* tools). It has a page called "rules".""" if SHOW_RULES else """You are {name}.
+def apply_settings(cfg):
+    """Make these the settings in force: from config.json, or from the log while replaying a run."""
+    global SETTINGS, SYSTEM, TOOLS
+    SETTINGS = dict(cfg)
+    c = type(CFG).model_validate(cfg)
+    g = globals()
+    for k in type(CFG).model_fields:
+        g[k] = getattr(c, k)
+    SYSTEM = SYSTEM_SHOWN if SHOW_RULES else SYSTEM_HIDDEN
+    TOOLS = make_tools()
 
-You have a private notebook (note_* tools).""")
+
+SYSTEM_SHOWN = """You are {name}.
+
+You have a private notebook (note_* tools). It has a page called "rules"."""
+SYSTEM_HIDDEN = """You are {name}.
+
+You have a private notebook (note_* tools)."""
 RULES_PAGE = "rules"
 
 RULES = """This is how your existence works:
@@ -104,70 +92,114 @@ RULES = """This is how your existence works:
 # ---------------------------------------------------------------- tools
 def tool(name, desc, **params):
     """With SHOW_RULES off a tool is only its name and parameters: what it does is found out by trying it."""
-    f = {"name": name, "parameters": {"type": "object", "properties": params, "required": list(params)}}
-    if SHOW_RULES:
-        f["description"] = desc
-    return {"type": "function", "function": f}
+    return {"name": name, "params": params, **({"desc": desc} if SHOW_RULES else {})}
 
 S, I = {"type": "string"}, {"type": "integer"}
-TOOLS = [
-    tool("move", "Move one cell." + (" Diagonal moves cost 1.5 energy instead of 1." if SHOW_RULES else ""), direction={"type": "string", "enum": list(DIRS)}),
-    tool("eat", "Eat one food you are carrying."),
-    tool("give", "Give food you carry to someone" + (" on your cell or next to you, awake or asleep." if SHOW_RULES else "."), to=S, amount=I),
-    tool("take", "Take food from someone" + (" who is asleep on your cell or next to you." if SHOW_RULES else "."), who=S, amount=I),
-    tool("say", "Say something out loud." + (f" Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep." if SHOW_RULES else ""), text=S),
-    tool("wait", "Do nothing this step."),
-    tool("sleep", "Go to sleep now."),
-    tool("run_js", "Run JavaScript and get back what it prints with console.log." + (" No files, no network. Costs no step and no energy; uses mind like anything you read." if SHOW_RULES else ""), code=S),
-    tool("note_write", "Write a notebook page. Overwrites the page if it exists.", key=S, value=S),
-    tool("note_read", "Read a notebook page.", key=S),
-    tool("note_list", "List the names of your notebook pages."),
-    tool("note_delete", "Tear out a notebook page.", key=S),
-]
+
+
+def make_tools():
+    return [
+        tool("move", "Move one cell." + (" Diagonal moves cost 1.5 energy instead of 1." if SHOW_RULES else ""), direction={"type": "string", "enum": list(DIRS)}),
+        tool("eat", "Eat one food you are carrying."),
+        tool("give", "Give food you carry to someone" + (" on your cell or next to you, awake or asleep." if SHOW_RULES else "."), to=S, amount=I),
+        tool("take", "Take food from someone" + (" who is asleep on your cell or next to you." if SHOW_RULES else "."), who=S, amount=I),
+        tool("say", "Say something out loud." + (f" Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep." if SHOW_RULES else ""), text=S),
+        tool("wait", "Do nothing this step."),
+        tool("sleep", "Go to sleep now."),
+        tool("run_js", "Run JavaScript and get back what it prints with console.log." + (" No files, no network. Costs no step and no energy; uses mind like anything you read." if SHOW_RULES else ""), code=S),
+        tool("note_write", "Write a notebook page. Overwrites the page if it exists.", key=S, value=S),
+        tool("note_read", "Read a notebook page.", key=S),
+        tool("note_list", "List the names of your notebook pages."),
+        tool("note_delete", "Tear out a notebook page.", key=S),
+    ]
+
+
+apply_settings(CFG.model_dump(mode="json"))
 WORLD_ACTIONS = {"move", "eat", "give", "take", "say", "wait", "sleep"}
 
 
 # ---------------------------------------------------------------- logging
 def tally(world, usage):
     """Running totals of what the model was sent and wrote, for cost: cached input is ~50x cheaper on DeepSeek."""
-    u = world.setdefault("usage", {"calls": 0, "cache_hit": 0, "cache_miss": 0, "output": 0, "reasoning": 0})
+    u = world.setdefault("usage", {"calls": 0, "cache_hit": 0, "cache_miss": 0, "output": 0, "thinking": 0})
     u["calls"] += 1
-    hit = usage.get("prompt_cache_hit_tokens", 0)
-    u["cache_hit"] += hit
-    u["cache_miss"] += usage.get("prompt_cache_miss_tokens", usage.get("prompt_tokens", 0) - hit)
-    u["output"] += usage.get("completion_tokens", 0)
-    u["reasoning"] += (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+    for k in ("cache_hit", "cache_miss", "output", "thinking"):
+        u[k] = u.get(k, 0) + usage.get(k, 0)
 
 
 
-def log(a, text):
-    os.makedirs(LOG_DIR, exist_ok=True)
-    with open(os.path.join(LOG_DIR, f"{a['name']}.log"), "a") as f:
-        f.write(text.rstrip() + "\n")
+FEED = None          # set by a viewer (web.py) to hear what happens; the game itself keeps no feed
+
+
+def tell(text):
+    """Print, but not while replaying the log: that already happened."""
+    if INPUTS is None or INPUTS.is_live:
+        print(text)
 
 
 def event(world, a, kind, text):
-    """Structured feed for the web page: one JSON line per thing that happens."""
-    os.makedirs(LOG_DIR, exist_ok=True)
-    with open(os.path.join(LOG_DIR, "events.jsonl"), "a") as f:
-        f.write(json.dumps({"t": world["tick"], "agent": a["name"], "kind": kind, "text": text},
-                           ensure_ascii=False) + "\n")
+    """Tell a viewer what just happened. Not logged: it all follows from the run log."""
+    if FEED:
+        FEED({"t": world["tick"], "agent": a["name"], "kind": kind, "text": text})
+
+# ---------------------------------------------------------------- what the game can't work out: from the log, or made now
+def draw(world, kind, make):
+    """A draw of chance: the logged one while replaying, otherwise make() it now and log it."""
+    e = INPUTS.get(world["tick"], "rand", rand=kind)
+    if e:
+        return e["v"]
+    v = make()
+    INPUTS.put({"t": world["tick"], "rand": kind, "v": v})
+    return v
 
 
-# ---------------------------------------------------------------- world
-def new_world(n_agents, seed):
-    rng = random.Random(seed)
-    # everyone starts together in the middle, within earshot, so they can plan before splitting up
-    cells = rng.sample([(W // 2 + dx, H // 2 + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)], n_agents)
-    world = {"tick": 0, "food": {}, "agents": []}
-    for i, (x, y) in enumerate(cells):
+class Halt(Exception):
+    """The step was cut short: a run stopped while waiting for a reply, by a version of the game that then went on
+    with the next step (logged as a reply of null). The rest of the step never happened."""
+
+
+def ask(world, a):
+    """The model's reply to an agent's conversation, and its token counts: logged, or asked now."""
+    e = INPUTS.get(world["tick"], "reply", agent=a["name"])
+    if e:
+        if e["reply"] is None:
+            raise Halt()
+        return e["reply"], e["usage"]
+    reply, usage = chat(a["messages"], TOOLS)
+    INPUTS.put({"t": world["tick"], "agent": a["name"], "reply": reply, "usage": usage})
+    return reply, usage
+
+
+def js(world, a, code):
+    """What an agent's JavaScript printed: logged, or run now (timing makes it not quite repeatable)."""
+    e = INPUTS.get(world["tick"], "js", agent=a["name"])
+    if e:
+        return e["js"]
+    out = run_js(code)
+    INPUTS.put({"t": world["tick"], "agent": a["name"], "js": out})
+    return out
+
+
+def new_world(n_agents):
+    world = {"tick": 0, "food": {}, "agents": [], "bodies": []}
+
+    def make():
+        # everyone starts together in the middle, within earshot, so they can plan before splitting up
+        cells = random.sample([(W // 2 + dx, H // 2 + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)], n_agents)
+        food = {}
+        for _ in range(FOOD_START):
+            if len(food) < FOOD_MAX:
+                k = f"{random.randrange(W)},{random.randrange(H)}"
+                food[k] = food.get(k, 0) + random.randint(*FOOD_PILE)
+        return {"agents": cells, "food": food}
+    start = draw(world, "start", make)
+    world["food"] = dict(start["food"])
+    for i, (x, y) in enumerate(start["agents"]):
         world["agents"].append({
             "name": NAMES[i], "x": x, "y": y, "energy": START_ENERGY, "carry": [],
             "alive": True, "asleep_until": None, "day": 1, "memory": "", "notes": {},
-            "messages": [{"role": "system", "content": system_prompt(NAMES[i])}],
+            "messages": [{"role": "system", "text": system_prompt(NAMES[i])}],
             "just_woke": True, "inbox": [], "tokens": 0, "go_sleep": False})
-    for _ in range(FOOD_START):
-        spawn_food(world, rng)
     return world
 
 
@@ -182,12 +214,11 @@ def rules_text():
                          MOVE_COST=f"{MOVE_COST:g}", MOVE_COST_DIAG=f"{MOVE_COST + DIAGONAL_EXTRA:g}", STILL_COST=f"{STILL_COST:g}")
 
 
-def spawn_food(world, rng=None):
-    rng = rng or random
-    if len(world["food"]) >= FOOD_MAX:
-        return
-    k = f"{rng.randrange(W)},{rng.randrange(H)}"
-    world["food"][k] = world["food"].get(k, 0) + rng.randint(*FOOD_PILE)
+def new_pile(world):
+    """Where food appears this step, if it does: [cell, amount] or None."""
+    if random.random() >= FOOD_SPAWN or len(world["food"]) >= FOOD_MAX:
+        return None
+    return [f"{random.randrange(W)},{random.randrange(H)}", random.randint(*FOOD_PILE)]
 
 
 def food_at(world, x, y):
@@ -209,7 +240,9 @@ def deal_food(world):
         if a["alive"] and not a["asleep_until"] and food_at(world, a["x"], a["y"]):
             cells.setdefault((a["x"], a["y"]), []).append(a)
     for (x, y), group in cells.items():
-        random.shuffle(group)
+        if len(group) > 1:                  # who is dealt to first
+            order = draw(world, "share", lambda: random.sample([a["name"] for a in group], len(group)))
+            group.sort(key=lambda a: order.index(a["name"]))
         got = {a["name"]: 0 for a in group}
         while food_at(world, x, y):
             room = [a for a in group if len(a["carry"]) < CARRY_MAX]
@@ -230,12 +263,6 @@ def deal_food(world):
                 a["inbox"].append(f"There is food here, but your hands are full ({CARRY_MAX}).")
             elif mates:
                 a["inbox"].append(f"The food here was shared out with {', '.join(mates)}, and none was left for you.")
-
-
-def drop_food(world, x, y, n):
-    if n > 0:
-        k = f"{x},{y}"
-        world["food"][k] = world["food"].get(k, 0) + n
 
 
 def wrap(d, size):
@@ -363,14 +390,15 @@ def act(world, a, name, args):
     if name == "take":
         who = str(args.get("who", "")).strip().lower()
         b = next((b for b in others(world, a) if b["name"].lower() == who), None)
-        if not b or not b["alive"]:
+        if not b:
             return f"There is no one called {args.get('who')} you can take from."
+        whom = b["name"] if b["alive"] else f"{b['name']}'s body"      # death is sleeping forever
         if dist(a, b) > 1:
-            return f"{b['name']} is too far away. You must be on the same or a neighboring cell."
-        if not b["asleep_until"]:
+            return f"{whom} is too far away. You must be on the same or a neighboring cell."
+        if b["alive"] and not b["asleep_until"]:
             return f"{b['name']} is awake. You can only take food from someone who is asleep."
         if not b["carry"]:
-            return f"{b['name']} has no food."
+            return f"{whom} has no food."
         try:
             n = max(1, min(int(args.get("amount", 1)), len(b["carry"])))
         except (TypeError, ValueError):
@@ -384,8 +412,9 @@ def act(world, a, name, args):
         # the sleeper is not told; anyone awake who can see it happen is
         for c in others(world, a):
             if c is not b and c["alive"] and not c["asleep_until"] and dist(a, c) <= VIEW:
-                c["inbox"].append(f"You see {a['name']} take {n} food from {b['name']} while {b['name']} sleeps.")
-        return f"You took {n} food from {b['name']}. {carrying(world, a)}"
+                c["inbox"].append(f"You see {a['name']} take {n} food from {b['name']} while {b['name']} sleeps."
+                                  if b["alive"] else f"You see {a['name']} take {n} food from {b['name']}'s body.")
+        return f"You took {n} food from {whom}. {carrying(world, a)}"
     if name == "say":
         text = str(args.get("text", ""))[:500]
         heard, sleeping = [], []
@@ -397,7 +426,7 @@ def act(world, a, name, args):
                 else:
                     b["inbox"].append(f'{a["name"]} says: "{text}"')
                     heard.append(b["name"])
-        print(f'  {a["name"]} says: "{text}"' + (f" (heard by {', '.join(heard + sleeping)})" if heard or sleeping else ""))
+        tell(f'  {a["name"]} says: "{text}"' + (f" (heard by {', '.join(heard + sleeping)})" if heard or sleeping else ""))
         result = "You said it."
         if heard:
             result += f" {', '.join(heard)} heard you."
@@ -497,128 +526,100 @@ def notebook(a, name, args):
 
 
 # ---------------------------------------------------------------- a step in the life
-def turn(world, a):
-    content = observe(world, a)
-    if a.pop("just_woke", False):
-        remembered = (f"This is what you remember:\n{a['memory']}" if a["memory"]
-                      else "You remember nothing.")
-        content = f"You wake up. {remembered}\n\n{content}"
-    a["messages"].append({"role": "user", "content": content})
-    log(a, f"\n===== t={world['tick']} day {a['day']} =====\n{content}")
-
-    for _ in range(INNER_CALLS):
-        resp = chat(a["messages"], TOOLS)
-        msg = resp["choices"][0]["message"]
-        out = assistant_turn(msg)
-        calls = out.get("tool_calls", [])
-        thought = msg.get("reasoning_content")
-        if thought:   # its thinking stays in its own conversation (DeepSeek reads reasoning_content back when tools are on)
-            log(a, f"[reasoning] {thought}")
-            event(world, a, "reasoning", thought)
-            out["reasoning_content"] = thought
-        a["messages"].append(out)
-        if out["content"]:
-            log(a, f"[thinks] {out['content']}")
-            event(world, a, "think", out["content"])
-        if not calls:
-            log(a, "[no action: time passes]")
-            event(world, a, "idle", "does nothing; time passes")
-            break
-
-        acted = False
-        for c in calls:
-            name = c["function"]["name"]
-            try:
-                args = json.loads(c["function"].get("arguments") or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            if name in WORLD_ACTIONS:
-                result = "You already acted this step. Ignored." if acted else act(world, a, name, args)
-                acted = True
-            elif name == "run_js":
-                result = run_js(args.get("code", ""))
-            else:
-                result = notebook(a, name, args)
-            log(a, f"[{name}] {json.dumps(args, ensure_ascii=False)} -> {result}")
-            shown = ", ".join(json.dumps(v, ensure_ascii=False) for v in args.values())
-            kind = "note" if name.startswith("note_") else "code" if name == "run_js" else "act"
-            event(world, a, kind, f"{name}({shown}) → {result}")
-            a["messages"].append({"role": "tool", "tool_call_id": c.get("id", ""), "content": result})
-
-        usage = resp.get("usage") or {}
+def converse(world, a, handle, until, tries):
+    """Let the model answer the agent's conversation, reply after reply until until(reply) or `tries` replies.
+    handle(name, args) carries out each tool call; what it gives back goes into the conversation. The thinking
+    stays in the conversation too, so the agent knows later why it did what it did."""
+    for _ in range(tries):
+        reply, usage = ask(world, a)
         tally(world, usage)
-        # thinking counts toward the day: what it thinks now, and its earlier thinking that it still holds
+        a["messages"].append(reply)
+        if reply.get("thinking"):
+            event(world, a, "reasoning", reply["thinking"])
+        for c in reply.get("calls", []):
+            result = handle(c["name"], c["args"])
+            shown = ", ".join(json.dumps(v, ensure_ascii=False) for v in c["args"].values())
+            kind = "note" if c["name"].startswith("note_") else "code" if c["name"] == "run_js" else "act"
+            event(world, a, kind, f"{c['name']}({shown}) → {result}")
+            a["messages"].append({"role": "result", "id": c["id"], "text": result})
         # mind only drains during a day: a long think is spent for good, it doesn't come back when the next one is short
-        a["tokens"] = max(a["tokens"], usage.get("total_tokens") or estimate_tokens(a["messages"]))
-        if acted or a["tokens"] >= CONTEXT_BUDGET:
-            break
+        a["tokens"] = max(a["tokens"], usage.get("tokens") or estimate_tokens(a["messages"]))
+        if until(reply):
+            return reply
+    return None
+
+
+def turn(world, a):
+    text = observe(world, a)
+    if a.pop("just_woke", False):
+        remembered = f"This is what you remember:\n{a['memory']}" if a["memory"] else "You remember nothing."
+        text = f"You wake up. {remembered}\n\n{text}"
+    a["messages"].append({"role": "user", "text": text})
+    acted = []
+
+    def handle(name, args):
+        if name in WORLD_ACTIONS:                    # one action a step; notebook and run_js are free
+            if acted:
+                return "You already acted this step. Ignored."
+            acted.append(name)
+            return act(world, a, name, args)
+        if name == "run_js":
+            return js(world, a, args.get("code", ""))
+        return notebook(a, name, args)
+
+    def until(reply):
+        if reply.get("text"):
+            event(world, a, "think", reply["text"])
+        if not reply.get("calls"):
+            event(world, a, "idle", "does nothing; time passes")
+        return acted or not reply.get("calls") or a["tokens"] >= CONTEXT_BUDGET
+
+    converse(world, a, handle, until, INNER_CALLS)
 
 
 def fall_asleep(world, a):
-    prompt = (f"You are falling asleep. Everything from today will fade except what you write now. "
-              f"You may still write in your notebook first. Then reply with what you want to remember, "
-              f"in your own words, as plain text, at most {MEMORY_WORDS} words. "
-              f"That reply replaces the memory you woke up with.")
-    msgs = a["messages"] + [{"role": "user", "content": prompt}]
-    memory = ""
+    a["messages"].append({"role": "user", "text": (
+        f"You are falling asleep. Everything from today will fade except what you write now. "
+        f"You may still write in your notebook first. Then reply with what you want to remember, "
+        f"in your own words, as plain text, at most {MEMORY_WORDS} words. "
+        f"That reply replaces the memory you woke up with.")})
+
+    def handle(name, args):
+        return notebook(a, name, args) if name.startswith("note_") else "You are falling asleep. Only your notebook works now."
+
+    def until(reply):
+        if reply.get("text", "").strip():            # the memory (possibly after notes in the same reply)
+            return True
+        if not reply.get("calls"):                   # an empty reply: ask once more
+            a["messages"].append({"role": "user", "text": "Now reply with your memory as plain text."})
+        return False
+
     try:
-        for _ in range(4):                                   # notebook writes, then the memory
-            resp = chat(msgs, TOOLS)
-            tally(world, resp.get("usage") or {})
-            msg = resp["choices"][0]["message"]
-            out = assistant_turn(msg)
-            if msg.get("reasoning_content"):               # DeepSeek wants its thinking passed back while tools are on
-                out["reasoning_content"] = msg["reasoning_content"]
-            msgs.append(out)
-            for c in out.get("tool_calls", []):
-                name = c["function"]["name"]
-                try:
-                    args = json.loads(c["function"].get("arguments") or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                result = (notebook(a, name, args) if name.startswith("note_")
-                          else "You are falling asleep. Only your notebook works now.")
-                log(a, f"[{name}] {json.dumps(args, ensure_ascii=False)} -> {result} (at bedtime)")
-                if name.startswith("note_"):
-                    shown = ", ".join(json.dumps(v, ensure_ascii=False) for v in args.values())
-                    event(world, a, "note", f"{name}({shown}) → {result}")
-                msgs.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": result})
-            if out["content"].strip():                     # the memory (possibly after notes in the same reply)
-                memory = out["content"]
-                break
-            if not out.get("tool_calls"):                  # an empty reply: ask once more
-                msgs.append({"role": "user", "content": "Now reply with your memory as plain text."})
+        reply = converse(world, a, handle, until, 4)
     except RuntimeError as e:
-        print(f"  {a['name']} could not write a memory: {e}")
-    memory = " ".join(memory.split()[: int(MEMORY_WORDS * 1.5)])  # hard cap
-    a["memory"] = memory
-    log(a, f"\n----- falls asleep at t={world['tick']} -----\n[memory] {memory}")
-    with open(os.path.join(LOG_DIR, f"{a['name']}.memories.md"), "a") as f:
-        f.write(f"## Day {a['day']} (fell asleep at step {world['tick']}, energy {a['energy']:g})\n\n"
-                f"{memory}\n\n")
-    event(world, a, "sleep", memory or "(remembers nothing)")
-    print(f"  {a['name']} falls asleep (day {a['day']}).")
+        tell(f"  {a['name']} could not write a memory: {e}")
+        reply = None
+    a["memory"] = " ".join((reply or {}).get("text", "").split()[: int(MEMORY_WORDS * 1.5)])  # hard cap
+    event(world, a, "sleep", a["memory"] or "(remembers nothing)")
+    tell(f"  {a['name']} falls asleep (day {a['day']}).")
     a.update(asleep_until=world["tick"] + SLEEP_TICKS, messages=[], tokens=0, go_sleep=False)
     a["day"] += 1
 
 
 def wake(world, a):
     a.update(asleep_until=None, just_woke=True,
-             messages=[{"role": "system", "content": system_prompt(a["name"])}])
+             messages=[{"role": "system", "text": system_prompt(a["name"])}])
     event(world, a, "wake", f"wakes up (day {a['day']})")
-    print(f"  {a['name']} wakes up (day {a['day']}).")
+    tell(f"  {a['name']} wakes up (day {a['day']}).")
 
 
 def die(world, a):
     a["alive"] = False
     world.setdefault("bodies", []).append({"name": a["name"], "x": a["x"], "y": a["y"], "tick": world["tick"]})
     if HEIR_DELAY:
-        a["heir_at"] = world["tick"] + random.randint(*HEIR_DELAY)
-    drop_food(world, a["x"], a["y"], len(a["carry"]))
-    a["carry"] = []
-    log(a, f"\n##### died at t={world['tick']} on day {a['day']} #####")
+        a["heir_at"] = world["tick"] + draw(world, "heir_delay", lambda: random.randint(*HEIR_DELAY))
     event(world, a, "die", f"died on day {a['day']}")
-    print(f"  {a['name']} died at step {world['tick']}, on day {a['day']}.")
+    tell(f"  {a['name']} died at step {world['tick']}, on day {a['day']}.")
     for b in others(world, a):
         if b["alive"] and not b["asleep_until"] and dist(a, b) <= VIEW:
             b["inbox"].append(f"{a['name']} collapsed and stopped moving.")
@@ -645,7 +646,6 @@ def heir(world, dead):
     world["agents"].append(a)
     dead.pop("heir_at", None)
     dead["heir"] = name
-    log(a, f"##### {name} wakes up at t={world['tick']} at ({a['x']},{a['y']}), holding {dead['name']}'s notebook #####")
     event(world, a, "heir", f"wakes up for the first time at ({a['x']},{a['y']}), holding {dead['name']}'s notebook")
     wake(world, a)
 
@@ -656,10 +656,12 @@ def step(world):
         if (not a["alive"] and a.get("heir_at") and world["tick"] >= a["heir_at"]
                 and sum(b["alive"] for b in world["agents"]) < MAX_ALIVE):
             heir(world, a)
-    if random.random() < FOOD_SPAWN:
-        spawn_food(world)
-    agents = [a for a in world["agents"] if a["alive"]]
-    random.shuffle(agents)
+    alive = [a["name"] for a in world["agents"] if a["alive"]]
+    chance = draw(world, "step", lambda: {"order": random.sample(alive, len(alive)), "food": new_pile(world)})
+    if chance["food"]:
+        cell, n = chance["food"]
+        world["food"][cell] = world["food"].get(cell, 0) + n
+    agents = sorted((a for a in world["agents"] if a["alive"]), key=lambda a: chance["order"].index(a["name"]))
     for a in agents:
         if a["asleep_until"]:
             if world["tick"] < a["asleep_until"]:
@@ -670,6 +672,9 @@ def step(world):
             fall_asleep(world, a)
         save(world)                     # the web page sees each agent's move as it happens, not only at the end of the step
     deal_food(world)
+    for a in world["agents"]:
+        if not a["alive"]:                  # food on a body rots like any carried food
+            a["carry"] = [t for t in a["carry"] if world["tick"] - t < FOOD_SPOIL]
     for a in agents:
         rot(world, a)
         a["energy"] -= MOVE_COST if a.pop("moved", False) else STILL_COST
@@ -677,23 +682,10 @@ def step(world):
             die(world, a)
 
 
-def frame(world):
-    """One line per step in logs/frames.jsonl: where everyone is and what's on the ground, for the web page's replay."""
-    os.makedirs(LOG_DIR, exist_ok=True)
-    keep = ("name", "x", "y", "energy", "carry", "alive", "asleep_until", "day", "tokens")
-    agents = [{**{k: a[k] for k in keep}, "notes": list(a["notes"])} for a in world["agents"]]
-    with open(os.path.join(LOG_DIR, "frames.jsonl"), "a") as f:
-        f.write(json.dumps({"tick": world["tick"], "food": world["food"], "agents": agents, "bodies": world.get("bodies", [])},
-                           ensure_ascii=False) + "\n")
-
-
 def save(world):
-    world["model"] = MODEL
-    os.makedirs(LOG_DIR, exist_ok=True)
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(world, f, ensure_ascii=False)
-    os.replace(tmp, STATE_FILE)
+    """Nothing to save: the log already has all it needs. A viewer gets to see the world here."""
+    if WATCH:
+        WATCH(world)
 
 
 def cost_line(world):
@@ -702,7 +694,7 @@ def cost_line(world):
         return ""
     total_in = u["cache_hit"] + u["cache_miss"]
     return (f"  [{u['calls']} calls, input {total_in:,} tokens ({100 * u['cache_hit'] // max(total_in, 1)}% cached), "
-            f"output {u['output']:,} ({u['reasoning']:,} thinking)]")
+            f"output {u['output']:,} ({u['thinking']:,} thinking)]")
 
 
 def status(world):
@@ -714,56 +706,67 @@ def status(world):
 
 
 def main():
+    """The game is an event processor: it plays the run log from the start, under today's rules, and then goes
+    on making new events (asking the model, drawing chance) and adding them to the log."""
+    global INPUTS
     p = argparse.ArgumentParser(description="Agents that forget.")
     p.add_argument("--agents", type=int, default=None, help="agents in a new world, instead of AGENTS from the config (ignored when continuing)")
-    p.add_argument("--ticks", type=int, default=1000, help="steps to run in this session")
-    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--ticks", type=int, default=1000, help="steps to run live in this session, after replaying the log")
+    p.add_argument("--rewind", type=int, metavar="STEP", help="cut the run back to the end of STEP, then stop")
     args = p.parse_args()
 
-    if args.seed is not None:
-        random.seed(args.seed)
+    if args.rewind is not None:
+        if not os.path.exists(RUN_FILE):
+            raise SystemExit(f"There is no run to rewind ({RUN_FILE}).")
+        dropped = runlog.cut(RUN_FILE, args.rewind)
+        print(f"Rewound to the end of step {args.rewind}: dropped {dropped} lines. Run it again to continue from there.")
+        return
     changed = [k for k, v in CFG.model_dump().items() if v != type(CFG)().model_dump()[k]]
     print(f"Settings: {CONFIG_FILE}" + (f" (changed: {', '.join(changed)})" if changed else " (all defaults)") if os.path.exists(CONFIG_FILE) else "Settings: the defaults (no config.json)")
-    if os.path.exists(STATE_FILE):      # a run only ever goes on: continue the saved world if there is one
-        print(f"Continuing the saved world in {STATE_FILE}.")
-        with open(STATE_FILE) as f:
-            world = json.load(f)
-        for a in world["agents"]:  # settings may have changed since the run was saved
-            a["energy"] = min(a["energy"], MAX_ENERGY)
-            a["carry"] = sorted(a["carry"])[-CARRY_MAX:]
-            # the notebook's "rules" page is now the world's, read-only: keep an agent's own "rules" pages as my_rules
-            for k in [k for k in a["notes"] if SHOW_RULES and (k == RULES_PAGE or re.fullmatch(RULES_PAGE + r"_\d+", k))]:
-                a["notes"]["my_" + k] = a["notes"].pop(k)
-            if not a["alive"] and HEIR_DELAY and "heir_at" not in a and "heir" not in a:   # died before newcomers existed
-                world.setdefault("bodies", [])
-                if not any(b["name"] == a["name"] for b in world["bodies"]):
-                    world["bodies"].append({"name": a["name"], "x": a["x"], "y": a["y"], "tick": world["tick"]})
-                a["heir_at"] = world["tick"] + random.randint(*HEIR_DELAY)
-    else:
-        print(f"No saved world, so starting a new one. (Delete {LOG_DIR}/ to start over later.)")
-        world = new_world(min(args.agents or AGENTS, len(NAMES), MAX_ALIVE), args.seed)
-        save(world)                     # so the web page can show the world right away, before anyone has thought
-        frame(world)
+    now = CFG.model_dump(mode="json")
+    logged = {"config": None}
+    world = None
 
-    # Ctrl+C and kill both mean: save and stop (even if this process started with SIGINT ignored)
-    signal.signal(signal.SIGINT, signal.default_int_handler)
+    def on_config(cfg):                 # the log switches settings where they changed
+        logged["config"] = cfg
+        apply_settings(cfg)
+
+    def on_live():                      # the end of the log: today's settings, written down if they're new
+        t = world["tick"] if world else 0
+        if logged["config"] != now:
+            INPUTS.put({"t": t, "config": now})
+            on_config(now)
+        print(f"Replayed the log up to step {t}; going on live." if t else f"A new world, recorded in {RUN_FILE}.")
+
+    INPUTS = runlog.Inputs(RUN_FILE, on_config=on_config, on_live=on_live)
+    print(f"Replaying {RUN_FILE} ({len(INPUTS.lines)} events)..." if INPUTS.lines else "No run yet, so starting a new world.")
+    signal.signal(signal.SIGINT, signal.default_int_handler)      # Ctrl+C and kill both stop it cleanly
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    print(f"model={MODEL} at {BASE_URL}")
+    live_steps = 0
     try:
-        for _ in range(args.ticks):
-            step(world)
+        world = new_world(min(args.agents or AGENTS, len(NAMES), MAX_ALIVE))
+        world["model"] = MODEL
+        if INPUTS.is_live:
+            print(f"model={MODEL} at {BASE_URL}")
+        while live_steps < args.ticks:
+            was_live = INPUTS.is_live
+            try:
+                step(world)
+            except Halt:
+                pass
             save(world)
-            frame(world)
-            print(status(world) + (cost_line(world) if world["tick"] % 10 == 0 else ""))
+            if INPUTS.is_live:
+                if not was_live:
+                    print(f"model={MODEL} at {BASE_URL}")
+                live_steps += 1
+                print(status(world) + (cost_line(world) if world["tick"] % 10 == 0 else ""))
             if not HEIR_DELAY and not any(a["alive"] for a in world["agents"]):
                 print("Everyone is dead.")
                 break
     except KeyboardInterrupt:
-        save(world)
-        print("\nPaused. Run it again to continue.")
+        print(f"\nStopped at step {world['tick'] if world else 0}. Run it again to continue.")
     except RuntimeError as e:
-        save(world)
-        print(f"\n{e}\nState saved. Fix the problem, then run it again to continue.")
+        print(f"\n{e}\nStopped at step {world['tick'] if world else 0}. Fix the problem, then run it again to continue.")
 
 
 if __name__ == "__main__":

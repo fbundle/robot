@@ -10,14 +10,14 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 
 - **World:** a 64×64 grid. It wraps around like a torus: walk off one side and you come back on the other, so there are no edges or corners. Several agents can stand on the same cell. Walking across takes about 2.5 days. The first agents start together in the middle. Each agent sees 3 cells in every direction (a 7×7 square), but its voice carries only 2 cells (5×5). Anyone in range who is asleep finds the words when they wake, so talking to a sleeper works like leaving a note.
 - **Energy:** a step spent moving costs 1 energy (1.5 diagonally); a step spent not moving, including sleeping, costs 0.5. At 0 the agent dies. One food restores 40 energy (max 60; agents start with 40). Food appears on the ground over time, in piles of 2–4, and stays fresh there. At the end of each step, anyone awake on a cell with food picks it up automatically, up to 5 carried. Several agents on one cell get it dealt out like cards (one each in a random order, round after round), so 6 food for 3 agents is 2 each and 5 food is 2, 2, 1. Food rots 50 steps after it's picked up.
-- **Giving and taking:** `give` works on anyone on the same or a neighboring cell, awake or asleep. `take` works only on someone asleep there. The sleeper isn't told; anyone awake who sees it is.
+- **Giving and taking:** `give` works on anyone on the same or a neighboring cell, awake or asleep. `take` works on someone asleep there, or on a body: death is sleeping forever. The sleeper isn't told; anyone awake who sees it is.
 - **Actions:** one per step: `move` (8 directions), `eat`, `give`, `take`, `say`, `wait` or `sleep`. Notebook use and `run_js` don't take a step.
 - **Mind and sleep:** each agent has a mind of 20k tokens a day, shown every step as a percentage left. Thinking (its reasoning, which stays in its conversation for the rest of the day, so it can look back on what it thought), reading the notebook, and everything it sees and hears use it up. At 0% it falls asleep where it is. It gets "tired" notices at 30% and 15% left, and can sleep earlier. A night lasts 10 steps, and energy keeps draining.
 - **Two kinds of memory:**
   - **Memory:** lossy. When it falls asleep, the agent writes what it wants to remember, at most 300 words. That's all it keeps from the day.
   - **Notebook:** lossless. 30 pages of 500 characters that survive sleep exactly as written. Longer text continues on new pages (team, team_2, team_3...).
 - **JavaScript:** `run_js` runs code in a sandbox with no files, network or environment (Deno with no permissions, or Node's permission mode), for at most 5 seconds, and returns what it prints. It costs no step and no energy, but its output uses up mind.
-- **Death and the notebook:** death is permanent. The body stays where it fell, and anyone passing sees it. 10–20 steps later, **a newcomer with a new name** wakes up on that same spot, next to the body, remembering nothing, holding the dead agent's notebook as its own. Nobody tells it whose notebook it is. Never more than 3 agents are alive at once, so the notebooks pass down through generations: watch how they evolve.
+- **Death and the notebook:** death is permanent. The body stays where it fell, still holding its food, which rots as usual; anyone next to it can take that food, and anyone passing sees the body. 10–20 steps later, **a newcomer with a new name** wakes up on that same spot, next to the body, remembering nothing, holding the dead agent's notebook as its own. Nobody tells it whose notebook it is. Never more than 3 agents are alive at once, so the notebooks pass down through generations: watch how they evolve.
 
 ## Settings
 
@@ -88,7 +88,7 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 | `move` | `You moved east.` (plus ` There is 3 food here.`) · `Unknown direction. Use north, south, ...` |
 | `eat` | `You ate. Energy 60/60.` · `You aren't carrying any food.` |
 | `give` | `You gave 1 food to Bo.` · `Bo is too far away. You must be on the same or a neighboring cell.` · `You have nothing to give.` · `Bo's hands are full.` · `There is no one called X you can give to.` |
-| `take` | `You took 1 food from Bo. Carrying ...` · `Bo is awake. You can only take food from someone who is asleep.` · `Bo is too far away. ...` · `Bo has no food.` · `Your hands are full. You can carry 5 food.` |
+| `take` | `You took 1 food from Bo. Carrying ...` · `You took 1 food from Bo's body. ...` · `Bo is awake. You can only take food from someone who is asleep.` · `Bo is too far away. ...` · `Bo has no food.` · `Bo's body has no food.` · `Your hands are full. You can carry 5 food.` |
 | `say` | `You said it. Bo heard you.` · `... Cy is asleep and will find it on waking.` · `You said it. No one heard you.` |
 | `wait` / `sleep` | `You wait.` / `You lie down and close your eyes.` |
 | a second action in one step | `You already acted this step. Ignored.` |
@@ -103,8 +103,9 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 
 | File | What it is |
 |---|---|
-| `game.py` | the world, the agents' lives, and the main loop |
-| `llm.py` | the OpenAI-compatible chat API (settings from environment variables) |
+| `game.py` | the world, the agents' lives, and the main loop: an event processor that replays the run log, then adds to it |
+| `runlog.py` | the run log: reading it, replaying from it, writing to it, cutting it |
+| `llm.py` | the game's message format (pydantic) and its translation to an OpenAI-compatible chat API such as DeepSeek's (settings from environment variables) |
 | `config.py` | every setting, as a pydantic model with defaults |
 | `config.json` | your settings, read at every start |
 | `web.py`, `web.html` | the web page |
@@ -117,7 +118,7 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 
 ## Running
 
-Run the commands below from the repo folder (or anywhere inside it). Everything a run produces, the saved world included, goes in `robot/logs/`. To start over by hand, delete that folder.
+Run the commands below from the repo folder (or anywhere inside it). A run is one file, `robot/logs/run.jsonl` (see [The run log](#the-run-log)). To start over by hand, delete `robot/logs/`.
 
 Set the API. For example, with DeepSeek:
 
@@ -150,11 +151,11 @@ Options for `game.py`:
 
 | Option | Meaning |
 |---|---|
-| `--ticks N` | steps to run this session (default 1000) |
+| `--ticks N` | steps to run live this session, after replaying the log (default 1000) |
 | `--agents N` | number of agents in a new world, instead of `AGENTS` from the settings; ignored when continuing |
-| `--seed N` | random seed for a new world |
+| `--rewind STEP` | cut the run back to the end of step STEP, then stop; the next run continues from there |
 
-A run only ever goes on: if `logs/state.json` exists, `game.py` continues it, otherwise it starts a new world. To start over, delete `robot/logs/` first.
+A run only ever goes on: if `logs/run.jsonl` exists, `game.py` replays it and continues, otherwise it starts a new world. To start over, delete `robot/logs/` first. Ctrl+C (or `pkill -f robot/game.py`) stops it at any moment, even in the middle of a step: everything is already in the log, and the next run picks up exactly there.
 
 ## The web page
 
@@ -169,21 +170,27 @@ The page starts out waiting; nothing runs until you press a button.
 - **Selecting an agent** outlines its field of view (solid) and how far its voice carries (dashed), filters the feed to it, and switches the camera to follow it. Click it again to let go. `?sel=Ada` in the address preselects one.
 - **Feed:** deaths, newcomers, and what passed between agents: lines another agent actually heard, with who heard them (Ada → Bo, Cy), and food changing hands (gifts in green, food taken from a sleeper in red). Talking to nobody and movement are left out; movement is on the map. With an agent selected, the feed shows what it said and what was said to it. Tick **Everything** to see all of it, including moves, notebook use, code they ran, reasoning and sleep.
 - **Side panel:** the living first, with energy, food carried and when it rots, day, mind left today, notebook pages, and whose notebook a newcomer inherited; below them the dead, one line each, with who got their notebook. The **Mind** tab shows the memory it woke up with and its whole notebook.
-- **Buttons:** **Continue** picks up the saved run for as many more steps as you choose, with the current code (even if everyone is dead, since newcomers keep arriving). **Stop** (which saves the run) appears while it runs; press **Continue** to carry on. **New game** stops the current run, deletes it, and starts a fresh world with the number of agents and steps you choose. Tick **Keep a copy** in the dialog to move the old run to `robot/runs/<date-time>/` instead. **Replay** plays the whole game again from step 0, one step per second (or faster or slower), with a slider to jump anywhere and the feed rebuilt to match; **Back to live** returns to the running game. **Music** (off by default) plays a calm chiptune made up in your browser, with new tunes every few rounds. **Voice** (off by default) reads aloud what agents say to each other, as it happens, with a different voice for each agent. Only lines another agent heard are spoken. The world doesn't wait for the voice, so if it falls more than a few lines behind, older lines are skipped. Open the page with `?voice=1` to start with it on. **Reasoning** shows or hides their hidden thinking.
+- **Buttons:** **Continue** picks up the saved run for as many more steps as you choose, with the current code (even if everyone is dead, since newcomers keep arriving). **Stop** appears while it runs; press **Continue** to carry on. **New game** stops the current run, deletes it, and starts a fresh world with the number of agents and steps you choose. Tick **Keep a copy** in the dialog to move the old run to `robot/runs/<date-time>/` instead. **Replay** shows the whole game again from step 0, one step per second (or faster or slower), with a slider to jump anywhere and the feed rebuilt to match; **Back to live** returns to the running game. **Music** (off by default) plays a calm chiptune made up in your browser, with new tunes every few rounds. **Voice** (off by default) reads aloud what agents say to each other, as it happens, with a different voice for each agent. Only lines another agent heard are spoken. The world doesn't wait for the voice, so if it falls more than a few lines behind, older lines are skipped. Open the page with `?voice=1` to start with it on. **Reasoning** shows or hides their hidden thinking.
 
 Options: `--port 8002`, and `--no-open` to stop it opening the browser.
 
-## Output
+## The run log
 
-| File | Contents |
+A run is one file, `robot/logs/run.jsonl`, holding only what the game can't work out by itself. One JSON object per line, in the order the game needed them, each with `t`, the step it belongs to:
+
+| Line | What it is |
 |---|---|
-| `logs/state.json` | the whole world and every agent, used for resuming |
-| `logs/<name>.log` | everything an agent saw, thought and did |
-| `logs/<name>.memories.md` | each night's memory, one after another: watch the identity drift here |
-| `logs/events.jsonl` | the structured event feed the web page reads |
-| `logs/frames.jsonl` | one snapshot per step (positions, energy, food on the ground), for the replay |
-| `logs/console.log` | `game.py` output when launched by the web page |
+| `{"t": 0, "config": {...}}` | the settings: the first line, and again whenever they change (from then on) |
+| `{"t": 12, "rand": "step", "v": {...}}` | chance: the turn order and any food that appears this step; also `start` (the first world), `share` (who is dealt to first when several stand on food) and `heir_delay` |
+| `{"t": 12, "agent": "Ada", "reply": {...}, "usage": {...}}` | what the model said: its thinking, its words and its tool calls, with the token counts (the tokens decide how much of its mind the day has used) |
+| `{"t": 12, "agent": "Ada", "js": "..."}` | what an agent's `run_js` printed |
+
+Everything else follows from these under the game's rules, so it isn't written down: where everyone is, energy, food, conversations, notebooks, memories, deaths, and the web page's feed. The game is an event processor: to continue, `game.py` plays the log from step 0 (a few seconds, no API calls) and goes live where it ends. The web page does the same to show the world and to replay it.
+
+- **Rewinding** is cutting the file: `uv run robot/game.py --rewind 407`.
+- **Rules can change between sessions,** like laws of physics: the past is replayed under the rules in force now. Settings changes are recorded in the log, so they apply from the step they were made. If changed code makes the past ask for something the log doesn't have (say an agent now falls asleep a step earlier and the model is asked something new), the log is cut there and the run goes on live from that point.
+- `robot/runs/old-format-*/` holds a run's files from before the run log (one file per agent, the saved world, the feed and snapshots). That run was converted into `logs/run.jsonl`; replaying it reproduces every step exactly. In it, a `reply` of `null` marks a step that was cut short when that version of the game was stopped mid-step.
 
 ## Cost
 
-Every awake agent makes at least one API call per step, and its conversation grows through the day. DeepSeek caches the part of a conversation it has already seen, and cached input costs about 1/50 of fresh input, so each call mostly pays for what's new: the latest step and the thinking. Every 10 steps `game.py` prints a running total (calls, input tokens and how much was cached, output and thinking); it's also kept in `logs/state.json` under `usage`.
+Every awake agent makes at least one API call per step, and its conversation grows through the day. DeepSeek caches the part of a conversation it has already seen, and cached input costs about 1/50 of fresh input, so each call mostly pays for what's new: the latest step and the thinking. Every 10 steps `game.py` prints a running total (calls, input tokens and how much was cached, output and thinking), worked out from the token counts in the log. The converted old run only has each reply's total, so its cost totals start from zero.

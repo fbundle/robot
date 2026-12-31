@@ -21,24 +21,30 @@ import urllib.parse
 import webbrowser
 
 import game
+import runlog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EVENTS = os.path.join(game.LOG_DIR, "events.jsonl")
-CONSOLE = os.path.join(game.LOG_DIR, "console.log")
+RUN = game.RUN_FILE
 
 CHILD = None          # game.py, when we started it
 CHILD_ENDED = 0.0     # when it exited
+CHILD_LAST = ""       # the last line it printed
 MIND_ARGS = []
 
 
 def start(args):
-    global CHILD, CHILD_ENDED
-    CHILD_ENDED = 0.0
-    os.makedirs(game.LOG_DIR, exist_ok=True)
-    out = open(CONSOLE, "a")
-    CHILD = subprocess.Popen([sys.executable, os.path.join(HERE, "game.py")] + args, stdout=out,
-                             stderr=subprocess.STDOUT, start_new_session=True,
+    global CHILD, CHILD_ENDED, CHILD_LAST
+    CHILD_ENDED, CHILD_LAST = 0.0, ""
+    CHILD = subprocess.Popen([sys.executable, os.path.join(HERE, "game.py")] + args, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, start_new_session=True, text=True,
                              env={**os.environ, "PYTHONUNBUFFERED": "1"})
+
+    def follow(proc):
+        global CHILD_LAST
+        for line in proc.stdout:
+            if line.strip():
+                CHILD_LAST = line.strip()
+    threading.Thread(target=follow, args=(CHILD,), daemon=True).start()
 
 
 def stop():
@@ -51,22 +57,67 @@ def stop():
         CHILD.kill()
 
 
-def last_line(path):
-    try:
-        with open(path) as f:
-            lines = [ln.strip() for ln in f if ln.strip()]
-        return lines[-1] if lines else ""
-    except OSError:
-        return ""
+class Shadow:
+    """The world as the run log says it is: the game itself plays the log (never asking the model), and keeps
+    following it as game.py adds to it. Rewound or started over: it plays it again from the start."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.gen = 0
+        self.reset()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def reset(self):
+        with self.lock:
+            self.gen += 1
+            self.world, self.frames, self.events, self.error = None, [], [], None
+
+    def watch(self, world):
+        w = shape(json.loads(json.dumps(world)))
+        with self.lock:
+            self.world = w
+
+    def feed(self, e):
+        with self.lock:
+            self.events.append(e)
+
+    def frame(self, world):
+        w = shape(json.loads(json.dumps(world)))
+        for a in w["agents"]:
+            a["notes"] = {k: "" for k in a["notes"]}
+            a.pop("memory", None)
+        with self.lock:
+            self.world, self.frames = w, self.frames + [w]
+
+    def run(self):
+        game.WATCH, game.FEED = self.watch, self.feed
+        while True:
+            try:
+                game.INPUTS = runlog.Inputs(RUN, live=False, on_config=game.apply_settings)
+                world = game.new_world(game.AGENTS)
+                self.frame(world)
+                while True:
+                    try:
+                        game.step(world)
+                    except game.Halt:
+                        pass
+                    self.frame(world)
+            except runlog.Restart:
+                self.reset()
+            except Exception as e:                 # the log doesn't fit the game: wait for it to change
+                with self.lock:
+                    self.error = str(e)
+                size = os.path.getsize(RUN) if os.path.exists(RUN) else 0
+                while (os.path.getsize(RUN) if os.path.exists(RUN) else 0) == size:
+                    time.sleep(1)
+                self.reset()
 
 
-def world_state():
-    """logs/state.json without the agents' conversations (the page doesn't need them, and they're big)."""
-    try:
-        with open(game.STATE_FILE) as f:
-            w = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return None
+SHADOW = None
+
+
+def shape(w):
+    """What the page needs of a world: no conversations, food as a count with rot timers."""
     for a in w["agents"]:
         a.pop("messages", None)
         a.pop("inbox", None)
@@ -76,61 +127,32 @@ def world_state():
     return w
 
 
+def world_state():
+    with SHADOW.lock:
+        return SHADOW.world
+
+
 def read_frames():
-    """Every step recorded so far, shaped like world_state(), for the replay."""
-    frames = []
-    try:
-        with open(os.path.join(game.LOG_DIR, "frames.jsonl")) as f:
-            for line in f:
-                try:
-                    w = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                for a in w["agents"]:
-                    c = a["carry"]
-                    a["rots_in"] = sorted(game.FOOD_SPOIL - (w["tick"] - t) for t in c)
-                    a["carry"] = len(c)
-                    a["notes"] = {k: "" for k in a["notes"]}
-                frames.append(w)
-    except OSError:
-        pass
-    return frames
+    with SHADOW.lock:
+        return list(SHADOW.frames)
 
 
 def all_events():
-    events = []
-    try:
-        with open(EVENTS) as f:
-            for line in f:
-                try:
-                    events.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-    except OSError:
-        pass
-    return events
+    with SHADOW.lock:
+        return list(SHADOW.events)
 
 
 def read_events(offset):
-    """Whole lines of events.jsonl from a byte offset."""
+    """Feed events after `offset` ("generation.count"); reset when the log was rewound or started over."""
     try:
-        size = os.path.getsize(EVENTS)
-    except OSError:
-        return [], 0, offset != 0
-    reset = offset > size                       # the run was started over
-    if reset:
-        offset = 0
-    with open(EVENTS, "rb") as f:
-        f.seek(offset)
-        chunk = f.read(2_000_000)
-    end = chunk.rfind(b"\n") + 1
-    events = []
-    for line in chunk[:end].splitlines():
-        try:
-            events.append(json.loads(line))
-        except json.JSONDecodeError:
-            pass
-    return events, offset + end, reset
+        gen, n = (int(x) for x in str(offset).split("."))
+    except ValueError:
+        gen, n = 0, 0
+    with SHADOW.lock:
+        reset = gen != SHADOW.gen and offset not in ("0", 0)
+        if gen != SHADOW.gen:
+            n = 0
+        return SHADOW.events[n:], f"{SHADOW.gen}.{len(SHADOW.events)}", reset
 
 
 def arg(name, default):
@@ -146,7 +168,7 @@ def running_elsewhere():
             return False
         CHILD_ENDED = CHILD_ENDED or time.time()       # when our own run ended: its last save is ours
     try:
-        mtime = os.path.getmtime(game.STATE_FILE)
+        mtime = os.path.getmtime(RUN)
     except OSError:
         return False
     return time.time() - mtime < 10 and mtime > CHILD_ENDED + 1
@@ -185,7 +207,7 @@ def new_run(agents, ticks, keep=False):
     stop()
     saved = None
     if not keep:
-        shutil.rmtree(game.LOG_DIR, ignore_errors=True)       # the saved world lives in there too
+        shutil.rmtree(game.LOG_DIR, ignore_errors=True)       # the run log lives in there
     elif os.path.exists(game.LOG_DIR):
         saved = os.path.join(HERE, "runs", time.strftime("%Y%m%d-%H%M%S"))
         os.makedirs(saved, exist_ok=True)
@@ -203,7 +225,7 @@ def run_status():
         return {**base, "launched": False}
     code = CHILD.poll()
     return {**base, "launched": True, "running": code is None,
-            "exit": code, "last": last_line(CONSOLE)}
+            "exit": code, "last": CHILD_LAST}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -225,7 +247,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with open(os.path.join(HERE, "web.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
         if url.path == "/api/state":
-            offset = int(urllib.parse.parse_qs(url.query).get("offset", ["0"])[0])
+            offset = urllib.parse.parse_qs(url.query).get("offset", ["0"])[0]
             events, offset, reset = read_events(offset)
             return self.send(200, {
                 "world": world_state(), "events": events, "offset": offset, "reset": reset, "run": run_status(),
@@ -264,6 +286,8 @@ def main():
         return
     opts, _ = own.parse_known_args(args)
     signal.signal(signal.SIGTERM, signal.default_int_handler)     # killed: still stop game.py cleanly
+    global SHADOW
+    SHADOW = Shadow()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", opts.port), Handler)
     url = f"http://127.0.0.1:{opts.port}"
     print(f"Robot world at {url}  Start or continue a game from the page. Ctrl+C to stop.")
@@ -276,7 +300,7 @@ def main():
     finally:
         stop()
         if CHILD:
-            print("game.py: " + last_line(CONSOLE))
+            print("game.py: " + CHILD_LAST)
 
 
 if __name__ == "__main__":
