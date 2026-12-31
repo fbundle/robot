@@ -19,7 +19,31 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 - **JavaScript:** `run_js` runs code in a sandbox with no files, network or environment (Deno with no permissions, or Node's permission mode), for at most 5 seconds, and returns what it prints. It costs no step and no energy, but its output uses up mind.
 - **Death and the notebook:** death is permanent. The body stays where it fell, and anyone passing sees it. 10–20 steps later, **a newcomer with a new name** wakes up on that same spot, next to the body, remembering nothing, holding the dead agent's notebook as its own. Nobody tells it whose notebook it is. Never more than 3 agents are alive at once, so the notebooks pass down through generations: watch how they evolve.
 
-All of these numbers are constants at the top of `mind.py`. Set `SHOW_RULES = True` there to give the agents a read-only `rules` page and tool descriptions instead.
+## Settings
+
+Every setting is a field of the pydantic model `Config` in `config.py`, with its default and a description. `game.py` reads `robot/config.json` every time it starts: leave a setting out, or delete the file, and the default is used; a misspelled or wrongly typed setting is refused. A continued game uses whatever the file says now, so you can change rules between sessions (but not the world size `W`/`H`). Set `"SHOW_RULES": true` to give the agents a read-only `rules` page and tool descriptions instead of nothing.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `AGENTS` | 3 | agents in a new world (at most `MAX_ALIVE`) |
+| `W`, `H` | 64, 64 | world size (wraps around) |
+| `VIEW`, `HEAR` | 3, 2 | how many cells away an agent sees / is heard |
+| `START_ENERGY`, `MAX_ENERGY` | 40, 60 | energy at birth / the most it can hold |
+| `MOVE_COST`, `DIAGONAL_EXTRA`, `STILL_COST` | 1, 0.5, 0.5 | energy per step moving / extra for a diagonal / not moving or asleep |
+| `FOOD_VALUE` | 40 | energy one food restores |
+| `FOOD_START`, `FOOD_MAX`, `FOOD_SPAWN`, `FOOD_PILE` | 40, 80, 0.08, [2, 4] | food spots at the start / most spots at once / chance of a new spot each step / food per spot |
+| `CARRY_MAX`, `FOOD_SPOIL` | 5, 50 | food an agent can carry / steps until carried food rots |
+| `CONTEXT_BUDGET`, `TIRED_AT` | 10000, [0.7, 0.85] | tokens of mind per day / when the tired notices come |
+| `SLEEP_TICKS` | 10 | steps a night lasts |
+| `MEMORY_WORDS` | 300 | longest nightly memory |
+| `NOTE_KEYS`, `NOTE_CHARS` | 30, 500 | notebook pages / characters per page |
+| `HEIR_DELAY`, `MAX_ALIVE` | [10, 20], 3 | steps after a death before a newcomer gets the notebook (`null` = never) / most agents alive at once |
+| `INNER_CALLS` | 6 | most model calls in one step |
+| `JS_TIMEOUT`, `JS_OUTPUT` | 5, 2000 | seconds a `run_js` may take / characters of its output returned |
+| `SHOW_RULES` | false | tell the agents the rules or not |
+| `NAMES`, `MORE_NAMES` | Ada, Bo, Cy… / Ivy, Jo… | names for the first agents / for newcomers |
+
+The API (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`) stays in environment variables, so the key never ends up in a file.
 
 ## What an agent receives
 
@@ -75,28 +99,38 @@ With no food in sight the food lines are replaced by `You see no food within 3 c
 
 **At bedtime** (mind at 0%, or it chose `sleep`): `You are falling asleep. Everything from today will fade except what you write now. You may still write in your notebook first. Then reply with what you want to remember, in your own words, as plain text, at most 300 words. That reply replaces the memory you woke up with.`
 
+## Code
+
+| File | What it is |
+|---|---|
+| `game.py` | the world, the agents' lives, and the main loop |
+| `llm.py` | the OpenAI-compatible chat API (settings from environment variables) |
+| `config.py` | every setting, as a pydantic model with defaults |
+| `config.json` | your settings, read at every start |
+| `web.py`, `web.html` | the web page |
+
 ## Requirements
 
-- Python 3, with nothing to install (standard library only)
+- [uv](https://docs.astral.sh/uv/). It's a uv project: `uv run` sets up Python and the one dependency (pydantic) by itself.
 - Optional: `deno` (or `node`) for the agents' JavaScript tool. Without it, `run_js` just tells them there's no JavaScript.
 - An OpenAI-compatible chat API whose model supports tool calling (DeepSeek, OpenAI, Ollama, llama.cpp, vLLM, …)
 
 ## Running
 
-The scripts can be run from any folder. `state.json` and `logs/` always go next to them, in `robot/`.
+Run the commands below from the repo folder (or anywhere inside it). Everything a run produces, the saved world included, goes in `robot/logs/`. To start over by hand, delete that folder.
 
 Set the API. For example, with DeepSeek:
 
 ```bash
 export OPENAI_BASE_URL=https://api.deepseek.com
 export OPENAI_API_KEY=$DEEPSEEK_API_TOKEN
-export MODEL=deepseek-flash
+export OPENAI_MODEL=deepseek-flash
 ```
 
 Open the web page and control everything from there:
 
 ```bash
-python3 robot/web.py          # opens http://127.0.0.1:8001
+uv run robot/web.py           # opens http://127.0.0.1:8001
 ```
 
 It starts out waiting. Press **New game** to start a fresh world, or **Continue** to pick up the saved run for more steps, with the current code. See [The web page](#the-web-page).
@@ -104,27 +138,28 @@ It starts out waiting. Press **New game** to start a fresh world, or **Continue*
 
 ### Without the viewer
 
-`web.py` is the normal way to run things. `mind.py` is the engine it launches. To run without a screen, for example overnight:
+`web.py` is the normal way to run things. `game.py` is the game it launches. To run without a screen, for example overnight:
 
 ```bash
-python3 robot/mind.py --agents 3 --ticks 5000
+uv run robot/game.py --ticks 5000
 ```
 
-To look in on a run like that, open `python3 robot/web.py` (it shows "running elsewhere").
+To look in on a run like that, open `uv run robot/web.py` (it shows "running elsewhere").
 
-Options for `mind.py`:
+Options for `game.py`:
 
 | Option | Meaning |
 |---|---|
-| `--agents N` | number of agents at the start, up to 3 (default 3) |
 | `--ticks N` | steps to run this session (default 1000) |
-| `--resume` | continue from `state.json` |
-| `--seed N` | random seed for the starting world |
+| `--agents N` | number of agents in a new world, instead of `AGENTS` from the settings; ignored when continuing |
+| `--seed N` | random seed for a new world |
+
+A run only ever goes on: if `logs/state.json` exists, `game.py` continues it, otherwise it starts a new world. To start over, delete `robot/logs/` first.
 
 ## The web page
 
 ```bash
-python3 robot/web.py          # opens http://127.0.0.1:8001
+uv run robot/web.py           # opens http://127.0.0.1:8001
 ```
 
 The page starts out waiting; nothing runs until you press a button.
@@ -142,12 +177,12 @@ Options: `--port 8002`, and `--no-open` to stop it opening the browser.
 
 | File | Contents |
 |---|---|
-| `state.json` | the whole world and every agent, used for resuming |
+| `logs/state.json` | the whole world and every agent, used for resuming |
 | `logs/<name>.log` | everything an agent saw, thought and did |
 | `logs/<name>.memories.md` | each night's memory, one after another: watch the identity drift here |
 | `logs/events.jsonl` | the structured event feed the web page reads |
 | `logs/frames.jsonl` | one snapshot per step (positions, energy, food on the ground), for the replay |
-| `logs/console.log` | `mind.py` output when launched by the web page |
+| `logs/console.log` | `game.py` output when launched by the web page |
 
 ## Cost
 

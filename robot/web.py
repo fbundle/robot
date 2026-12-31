@@ -5,7 +5,7 @@ web.py: the robot world in your browser.
   python3 robot/web.py
 
 Opens http://127.0.0.1:8001 and waits. Start a new game, stop it, and continue the saved one, all from the
-page. It also shows a run started elsewhere (python3 robot/mind.py ...) in the same folder. Standard library only.
+page. It also shows a run started elsewhere (uv run robot/game.py ...) in the same folder. Standard library only.
 """
 import argparse
 import http.server
@@ -20,13 +20,13 @@ import time
 import urllib.parse
 import webbrowser
 
-import mind
+import game
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EVENTS = os.path.join(mind.LOG_DIR, "events.jsonl")
-CONSOLE = os.path.join(mind.LOG_DIR, "console.log")
+EVENTS = os.path.join(game.LOG_DIR, "events.jsonl")
+CONSOLE = os.path.join(game.LOG_DIR, "console.log")
 
-CHILD = None          # mind.py, when we started it
+CHILD = None          # game.py, when we started it
 CHILD_ENDED = 0.0     # when it exited
 MIND_ARGS = []
 
@@ -34,9 +34,9 @@ MIND_ARGS = []
 def start(args):
     global CHILD, CHILD_ENDED
     CHILD_ENDED = 0.0
-    os.makedirs(mind.LOG_DIR, exist_ok=True)
+    os.makedirs(game.LOG_DIR, exist_ok=True)
     out = open(CONSOLE, "a")
-    CHILD = subprocess.Popen([sys.executable, os.path.join(HERE, "mind.py")] + args, stdout=out,
+    CHILD = subprocess.Popen([sys.executable, os.path.join(HERE, "game.py")] + args, stdout=out,
                              stderr=subprocess.STDOUT, start_new_session=True,
                              env={**os.environ, "PYTHONUNBUFFERED": "1"})
 
@@ -44,7 +44,7 @@ def start(args):
 def stop():
     if CHILD is None or CHILD.poll() is not None:
         return
-    os.kill(CHILD.pid, signal.SIGINT)          # mind.py saves state on interrupt
+    os.kill(CHILD.pid, signal.SIGINT)          # game.py saves state on interrupt
     try:
         CHILD.wait(timeout=15)
     except subprocess.TimeoutExpired:
@@ -61,9 +61,9 @@ def last_line(path):
 
 
 def world_state():
-    """state.json without the agents' conversations (the page doesn't need them, and they're big)."""
+    """logs/state.json without the agents' conversations (the page doesn't need them, and they're big)."""
     try:
-        with open(mind.STATE_FILE) as f:
+        with open(game.STATE_FILE) as f:
             w = json.load(f)
     except (OSError, json.JSONDecodeError):
         return None
@@ -71,7 +71,7 @@ def world_state():
         a.pop("messages", None)
         a.pop("inbox", None)
         c = a["carry"]
-        a["rots_in"] = sorted(mind.FOOD_SPOIL - (w["tick"] - t) for t in c)
+        a["rots_in"] = sorted(game.FOOD_SPOIL - (w["tick"] - t) for t in c)
         a["carry"] = len(c)
     return w
 
@@ -80,7 +80,7 @@ def read_frames():
     """Every step recorded so far, shaped like world_state(), for the replay."""
     frames = []
     try:
-        with open(os.path.join(mind.LOG_DIR, "frames.jsonl")) as f:
+        with open(os.path.join(game.LOG_DIR, "frames.jsonl")) as f:
             for line in f:
                 try:
                     w = json.loads(line)
@@ -88,7 +88,7 @@ def read_frames():
                     continue
                 for a in w["agents"]:
                     c = a["carry"]
-                    a["rots_in"] = sorted(mind.FOOD_SPOIL - (w["tick"] - t) for t in c)
+                    a["rots_in"] = sorted(game.FOOD_SPOIL - (w["tick"] - t) for t in c)
                     a["carry"] = len(c)
                     a["notes"] = {k: "" for k in a["notes"]}
                 frames.append(w)
@@ -134,19 +134,19 @@ def read_events(offset):
 
 
 def arg(name, default):
-    """A value from the mind.py arguments this page was started with."""
+    """A value from the game.py arguments this page was started with."""
     return MIND_ARGS[MIND_ARGS.index(name) + 1] if name in MIND_ARGS[:-1] else default
 
 
 def running_elsewhere():
-    """A mind.py we didn't start is writing to this folder."""
+    """A game.py we didn't start is writing to this folder."""
     global CHILD_ENDED
     if CHILD is not None:
         if CHILD.poll() is None:
             return False
         CHILD_ENDED = CHILD_ENDED or time.time()       # when our own run ended: its last save is ours
     try:
-        mtime = os.path.getmtime(mind.STATE_FILE)
+        mtime = os.path.getmtime(game.STATE_FILE)
     except OSError:
         return False
     return time.time() - mtime < 10 and mtime > CHILD_ENDED + 1
@@ -166,13 +166,13 @@ def continue_run(ticks):
     if CHILD is not None and CHILD.poll() is None:
         return "It's already running."
     if running_elsewhere():
-        return "Another mind.py seems to be running here. Stop it first."
+        return "Another game.py seems to be running here. Stop it first."
     saved = saved_world()
     if not saved:
         return "There is no saved run to continue. Start a new game."
-    if not saved["alive"] and not mind.HEIR_DELAY:
+    if not saved["alive"] and not game.HEIR_DELAY:
         return "Everyone in the saved run is dead. Start a new game."
-    MIND_ARGS = ["--resume", "--agents", str(saved["agents"]), "--ticks", str(ticks)]
+    MIND_ARGS = ["--ticks", str(ticks)]
     start(MIND_ARGS)
     return {"ok": True}
 
@@ -181,19 +181,15 @@ def new_run(agents, ticks, keep=False):
     """Stop the current run, delete it (or move it to runs/<time>/ with keep), and start a fresh world."""
     global MIND_ARGS
     if running_elsewhere():
-        return "Another mind.py seems to be running here. Stop it first."
+        return "Another game.py seems to be running here. Stop it first."
     stop()
     saved = None
     if not keep:
-        if os.path.exists(mind.STATE_FILE):
-            os.remove(mind.STATE_FILE)
-        shutil.rmtree(mind.LOG_DIR, ignore_errors=True)
-    elif os.path.exists(mind.STATE_FILE) or os.path.exists(mind.LOG_DIR):
+        shutil.rmtree(game.LOG_DIR, ignore_errors=True)       # the saved world lives in there too
+    elif os.path.exists(game.LOG_DIR):
         saved = os.path.join(HERE, "runs", time.strftime("%Y%m%d-%H%M%S"))
         os.makedirs(saved, exist_ok=True)
-        for path in (mind.STATE_FILE, mind.LOG_DIR):
-            if os.path.exists(path):
-                shutil.move(path, os.path.join(saved, os.path.basename(path)))
+        shutil.move(game.LOG_DIR, os.path.join(saved, "logs"))
     MIND_ARGS = ["--agents", str(agents), "--ticks", str(ticks)]
     start(MIND_ARGS)
     return {"ok": True, "saved": os.path.relpath(saved, os.path.dirname(HERE)) if saved else None}
@@ -202,7 +198,7 @@ def new_run(agents, ticks, keep=False):
 def run_status():
     saved = saved_world()
     base = {"saved": saved, "elsewhere": running_elsewhere(),
-            "agents": int(arg("--agents", saved["agents"] if saved else 3)), "ticks": int(arg("--ticks", 500))}
+            "agents": int(arg("--agents", saved["agents"] if saved else game.AGENTS)), "ticks": int(arg("--ticks", 500))}
     if CHILD is None:
         return {**base, "launched": False}
     code = CHILD.poll()
@@ -233,8 +229,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             events, offset, reset = read_events(offset)
             return self.send(200, {
                 "world": world_state(), "events": events, "offset": offset, "reset": reset, "run": run_status(),
-                "config": dict(W=mind.W, H=mind.H, VIEW=mind.VIEW, HEAR=mind.HEAR, MAX_ENERGY=mind.MAX_ENERGY, CARRY_MAX=mind.CARRY_MAX,
-                               CONTEXT_BUDGET=mind.CONTEXT_BUDGET, NOTE_KEYS=mind.NOTE_KEYS, FOOD_SPOIL=mind.FOOD_SPOIL)})
+                "config": dict(W=game.W, H=game.H, VIEW=game.VIEW, HEAR=game.HEAR, MAX_ENERGY=game.MAX_ENERGY, CARRY_MAX=game.CARRY_MAX,
+                               CONTEXT_BUDGET=game.CONTEXT_BUDGET, NOTE_KEYS=game.NOTE_KEYS, FOOD_SPOIL=game.FOOD_SPOIL)})
         if url.path == "/api/replay":
             return self.send(200, {"frames": read_frames(), "events": all_events()})
         self.send(404, {"error": "not found"})
@@ -243,7 +239,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path in ("/api/new", "/api/continue"):
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-                agents = max(1, min(int(body.get("agents", 3)), len(mind.NAMES), mind.MAX_ALIVE))
+                agents = max(1, min(int(body.get("agents", 3)), len(game.NAMES), game.MAX_ALIVE))
                 ticks = max(1, min(int(body.get("ticks", 500)), 1_000_000))
             except (ValueError, json.JSONDecodeError):
                 return self.send(400, {"error": "bad request"})
@@ -267,7 +263,7 @@ def main():
         print(__doc__)
         return
     opts, _ = own.parse_known_args(args)
-    signal.signal(signal.SIGTERM, signal.default_int_handler)     # killed: still stop mind.py cleanly
+    signal.signal(signal.SIGTERM, signal.default_int_handler)     # killed: still stop game.py cleanly
     server = http.server.ThreadingHTTPServer(("127.0.0.1", opts.port), Handler)
     url = f"http://127.0.0.1:{opts.port}"
     print(f"Robot world at {url}  Start or continue a game from the page. Ctrl+C to stop.")
@@ -280,7 +276,7 @@ def main():
     finally:
         stop()
         if CHILD:
-            print("mind.py: " + last_line(CONSOLE))
+            print("game.py: " + last_line(CONSOLE))
 
 
 if __name__ == "__main__":

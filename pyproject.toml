@@ -1,0 +1,9 @@
+[project]
+name = "robot"
+version = "0.1.0"
+description = "Agents that forget: LLM agents who live, eat, sleep and compress their memories in a small world."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2",
+]

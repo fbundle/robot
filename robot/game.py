@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-mind.py: agents that forget.
+game.py: agents that forget.
 
 Agents live on a 2D grid. A step costs 1 energy when moving, 0.5 when not; at 0 they die for good.
 Food restores energy, can be carried and shared.
@@ -8,22 +8,21 @@ Each agent's "day" lasts until its context budget fills up. Then it sleeps:
 it writes its own compressed memory (lossy), and wakes up with only that.
 A private notebook (key-value) survives sleep exactly as written (lossless).
 
-No goals are given. Only the rules, on a read-only notebook page the agent has to read.
+No goals are given, and by default no rules either: they find out how the world works (settings: config.py).
 
 Usage:
   export OPENAI_BASE_URL=http://localhost:11434/v1   # any OpenAI-compatible server
   export OPENAI_API_KEY=...                          # if needed
-  export MODEL=...
-  python3 mind.py --agents 3 --ticks 2000
-  python3 mind.py --resume                           # continue from state.json
+  export OPENAI_MODEL=...
+  uv run game.py --ticks 2000                        # continues logs/state.json, or starts a new world if there is none
+  rm -rf logs && uv run game.py                      # start over (AGENTS in config.json, or --agents N)
 
 Output:
-  state.json               full world + agent state (pause/resume)
+  logs/state.json          full world + agent state (pause/resume)
   logs/<name>.log          everything the agent saw, thought, and did
   logs/<name>.memories.md  each night's compressed memory
 """
 import argparse
-import http.client
 import json
 import os
 import random
@@ -31,56 +30,55 @@ import re
 import shutil
 import signal
 import subprocess
-import time
-import urllib.error
-import urllib.request
 
-# ---------------------------------------------------------------- config
-BASE_URL = os.environ.get("OPENAI_BASE_URL", "http://localhost:11434/v1").rstrip("/")
-API_KEY = os.environ.get("OPENAI_API_KEY", "none")
-MODEL = os.environ.get("MODEL", "llama3.1")
+from config import CONFIG_FILE, load_config
+from llm import BASE_URL, MODEL, assistant_turn, chat, estimate_tokens
 
-W, H = 64, 64            # world size: ~2.5 days to walk across (an agent moves ~25 steps a day)
-VIEW = 3                 # how far an agent sees: a 7x7 square around it (described as a list, not drawn)
-HEAR = 2                 # how far speech carries: a 5x5 square around the speaker
-START_ENERGY = 40
-MAX_ENERGY = 60
-FOOD_VALUE = 40          # one food = 40 steps = about one day (25 awake + 10 asleep)
-FOOD_START = 40          # food spots at the start
-FOOD_SPAWN = 0.08        # chance a new spot appears each tick (~0.24 food a tick; 3 agents need 0.075)
-FOOD_MAX = 80            # spots: about 2% of cells, ~1 in view on average
-FOOD_PILE = (2, 4)       # food in each spot (about 3)
-CARRY_MAX = 5            # food an agent can hold: more than it can use before it rots, so extra is for sharing
-FOOD_SPOIL = 50          # steps until picked food rots (food on the ground stays fresh)
 
-CONTEXT_BUDGET = 10000   # tokens of mind per day (hidden reasoning counts too)
-TIRED_AT = (0.7, 0.85)   # fractions of the budget that trigger tiredness notices
-SLEEP_TICKS = 10         # how long a night lasts, in world steps
-HEIR_DELAY = (10, 20)    # some steps after someone dies, a newcomer with a new name wakes up holding their notebook (None = never)
-MAX_ALIVE = 3            # never more than this many alive at once; a newcomer waits for room
-MEMORY_WORDS = 300       # cap for the nightly compressed memory
-NOTE_KEYS = 30           # notebook pages
-NOTE_CHARS = 500         # characters per page
-INNER_CALLS = 6          # max LLM calls per step (notebook and code are free, acting ends the step)
-JS_TIMEOUT = 5           # seconds a run_js call may take
-JS_OUTPUT = 2000         # characters of run_js output an agent gets back
-
-NAMES = ["Ada", "Bo", "Cy", "Dee", "Eli", "Fay", "Gus", "Hal"]   # at most 8 at the start: the starting 3x3 has 9 cells
-MORE_NAMES = ["Ivy", "Jo", "Kai", "Lu", "Mo", "Ned", "Ola", "Pim", "Quin", "Rue", "Sol", "Tam", "Uma", "Vic", "Wren", "Xan",
-              "Yul", "Zed"]                                       # for newcomers; after these, names get numbers
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_FILE = os.path.join(HERE, "state.json")
-LOG_DIR = os.path.join(HERE, "logs")
+LOG_DIR = os.path.join(HERE, "logs")                 # everything a run produces lives here, the saved world included
+STATE_FILE = os.path.join(LOG_DIR, "state.json")
 
 DIRS = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0),
         "northeast": (1, -1), "northwest": (-1, -1), "southeast": (1, 1), "southwest": (-1, 1)}
-MOVE_COST = 1            # energy for a step spent moving
-STILL_COST = 0.5         # energy for a step spent not moving (waiting, talking, eating, sleeping...)
-DIAGONAL_EXTRA = 0.5     # a diagonal step costs 1.5 energy in total
 
 # The system prompt only says who you are. The rules live in the notebook, on a page that can't be changed:
 # knowing them means reading them, and reading costs mind.
-SHOW_RULES = False       # False: nobody is told how the world works; they have to find out (no rules page, plain tool descriptions)
+
+# ---------------------------------------------------------------- settings (config.py, config.json)
+CFG = load_config()
+AGENTS = CFG.AGENTS
+W = CFG.W
+H = CFG.H
+VIEW = CFG.VIEW
+HEAR = CFG.HEAR
+START_ENERGY = CFG.START_ENERGY
+MAX_ENERGY = CFG.MAX_ENERGY
+MOVE_COST = CFG.MOVE_COST
+DIAGONAL_EXTRA = CFG.DIAGONAL_EXTRA
+STILL_COST = CFG.STILL_COST
+FOOD_VALUE = CFG.FOOD_VALUE
+FOOD_START = CFG.FOOD_START
+FOOD_SPAWN = CFG.FOOD_SPAWN
+FOOD_MAX = CFG.FOOD_MAX
+FOOD_PILE = CFG.FOOD_PILE
+CARRY_MAX = CFG.CARRY_MAX
+FOOD_SPOIL = CFG.FOOD_SPOIL
+CONTEXT_BUDGET = CFG.CONTEXT_BUDGET
+TIRED_AT = CFG.TIRED_AT
+SLEEP_TICKS = CFG.SLEEP_TICKS
+MEMORY_WORDS = CFG.MEMORY_WORDS
+NOTE_KEYS = CFG.NOTE_KEYS
+NOTE_CHARS = CFG.NOTE_CHARS
+HEIR_DELAY = CFG.HEIR_DELAY
+MAX_ALIVE = CFG.MAX_ALIVE
+INNER_CALLS = CFG.INNER_CALLS
+JS_TIMEOUT = CFG.JS_TIMEOUT
+JS_OUTPUT = CFG.JS_OUTPUT
+SHOW_RULES = CFG.SHOW_RULES
+NAMES = CFG.NAMES
+MORE_NAMES = CFG.MORE_NAMES
+
 SYSTEM = ("""You are {name}.
 
 You have a private notebook (note_* tools). It has a page called "rules".""" if SHOW_RULES else """You are {name}.
@@ -127,59 +125,6 @@ TOOLS = [
     tool("note_delete", "Tear out a notebook page.", key=S),
 ]
 WORLD_ACTIONS = {"move", "eat", "give", "take", "say", "wait", "sleep"}
-
-
-# ---------------------------------------------------------------- llm
-def chat(messages, tools=None, tool_choice=None):
-    body = {"model": MODEL, "messages": messages}
-    if tools:
-        body["tools"] = tools
-    if tool_choice:
-        body["tool_choice"] = tool_choice
-    req = urllib.request.Request(
-        BASE_URL + "/chat/completions", data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
-    err = None
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(req, timeout=300) as r:
-                return json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            err = f"HTTP {e.code}: {e.read()[:500]!r}"
-            if 400 <= e.code < 500 and e.code != 429:
-                break
-        except (OSError, http.client.HTTPException) as e:  # network errors, timeouts, dropped connections
-            err = f"{type(e).__name__}: {e}"
-        time.sleep(2 ** attempt)
-    raise RuntimeError(f"LLM call failed: {err}")
-
-
-DSML_INVOKE = re.compile(r'<[｜|]+DSML[｜|]+\s*invoke name="([^"]+)"\s*>(.*?)</[｜|]+DSML[｜|]+\s*invoke>', re.S)
-DSML_PARAM = re.compile(r'<[｜|]+DSML[｜|]+\s*parameter name="([^"]+)"[^>]*>(.*?)</[｜|]+DSML[｜|]+\s*parameter>', re.S)
-DSML_TAG = re.compile(r'</?[｜|]+DSML[｜|]+[^>]*>')
-
-
-def assistant_turn(msg):
-    """The model's reply as a clean assistant message. Some models (DeepSeek) sometimes write a tool call
-    out as text instead of making it; those are turned into real tool calls so they still happen."""
-    content = msg.get("content") or ""
-    calls = list(msg.get("tool_calls") or [])
-    if "DSML" in content:
-        for n, (name, body) in enumerate(DSML_INVOKE.findall(content)):
-            args = {k: v.strip() for k, v in DSML_PARAM.findall(body)}
-            calls.append({"id": f"text_call_{n}", "type": "function",
-                          "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
-        content = DSML_TAG.sub("", DSML_INVOKE.sub("", content)).strip()
-    for c in calls:
-        c.setdefault("type", "function")
-    out = {"role": "assistant", "content": content}
-    if calls:
-        out["tool_calls"] = calls
-    return out
-
-
-def estimate_tokens(messages):
-    return sum(len(json.dumps(m)) for m in messages) // 4
 
 
 # ---------------------------------------------------------------- logging
@@ -724,6 +669,7 @@ def frame(world):
 
 def save(world):
     world["model"] = MODEL
+    os.makedirs(LOG_DIR, exist_ok=True)
     tmp = STATE_FILE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(world, f, ensure_ascii=False)
@@ -740,15 +686,17 @@ def status(world):
 
 def main():
     p = argparse.ArgumentParser(description="Agents that forget.")
-    p.add_argument("--agents", type=int, default=3)
+    p.add_argument("--agents", type=int, default=None, help="agents in a new world, instead of AGENTS from the config (ignored when continuing)")
     p.add_argument("--ticks", type=int, default=1000, help="steps to run in this session")
-    p.add_argument("--resume", action="store_true", help=f"continue from {STATE_FILE}")
     p.add_argument("--seed", type=int, default=None)
     args = p.parse_args()
 
     if args.seed is not None:
         random.seed(args.seed)
-    if args.resume:
+    changed = [k for k, v in CFG.model_dump().items() if v != type(CFG)().model_dump()[k]]
+    print(f"Settings: {CONFIG_FILE}" + (f" (changed: {', '.join(changed)})" if changed else " (all defaults)") if os.path.exists(CONFIG_FILE) else "Settings: the defaults (no config.json)")
+    if os.path.exists(STATE_FILE):      # a run only ever goes on: continue the saved world if there is one
+        print(f"Continuing the saved world in {STATE_FILE}.")
         with open(STATE_FILE) as f:
             world = json.load(f)
         for a in world["agents"]:  # settings may have changed since the run was saved
@@ -763,9 +711,8 @@ def main():
                     world["bodies"].append({"name": a["name"], "x": a["x"], "y": a["y"], "tick": world["tick"]})
                 a["heir_at"] = world["tick"] + random.randint(*HEIR_DELAY)
     else:
-        if os.path.exists(STATE_FILE):
-            raise SystemExit(f"{STATE_FILE} exists. Use --resume, or delete it (and {LOG_DIR}/) to start over.")
-        world = new_world(min(args.agents, len(NAMES), MAX_ALIVE), args.seed)
+        print(f"No saved world, so starting a new one. (Delete {LOG_DIR}/ to start over later.)")
+        world = new_world(min(args.agents or AGENTS, len(NAMES), MAX_ALIVE), args.seed)
         save(world)                     # so the web page can show the world right away, before anyone has thought
         frame(world)
 
@@ -784,10 +731,10 @@ def main():
                 break
     except KeyboardInterrupt:
         save(world)
-        print("\nPaused. Run with --resume to continue.")
+        print("\nPaused. Run it again to continue.")
     except RuntimeError as e:
         save(world)
-        print(f"\n{e}\nState saved. Fix the problem, then run with --resume.")
+        print(f"\n{e}\nState saved. Fix the problem, then run it again to continue.")
 
 
 if __name__ == "__main__":
