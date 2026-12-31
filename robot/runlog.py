@@ -5,7 +5,6 @@ One JSON object per line, in the order the game needed them. Every line has "t",
   {"t": 0, "config": {...}}                                  the settings: the first line, and again when they change
   {"t": 12, "rand": "step", "v": ...}                        a draw of chance (turn order, food appearing, ...)
   {"t": 12, "agent": "Ada", "reply": {...}, "usage": {...}}  what the model said (thinking included), and its token counts
-  {"t": 12, "agent": "Ada", "js": "..."}                     what an agent's run_js printed
 
 Everything else (where everyone is, energy, food, notebooks, memories, deaths, what was said) follows from these
 under the game's rules, so it isn't written down. To continue a run, game.py plays it again from step 0, taking
@@ -59,7 +58,7 @@ def cut(path, step):
 
 
 def kind_of(e):
-    for k in ("config", "rand", "reply", "js"):
+    for k in ("config", "rand", "reply"):
         if k in e:
             return k
     return "?"

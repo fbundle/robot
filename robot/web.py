@@ -97,10 +97,7 @@ class Shadow:
                 world = game.new_world(game.AGENTS)
                 self.frame(world)
                 while True:
-                    try:
-                        game.step(world)
-                    except game.Halt:
-                        pass
+                    game.step(world)
                     self.frame(world)
             except runlog.Restart:
                 self.reset()
@@ -117,7 +114,9 @@ SHADOW = None
 
 
 def shape(w):
-    """What the page needs of a world: no conversations, food as a count with rot timers."""
+    """What the page needs of a world: no conversations, food as a count with rot timers, dropped food on the map."""
+    for k, ticks in w.pop("dropped", {}).items():
+        w["food"][k] = w["food"].get(k, 0) + len(ticks)
     for a in w["agents"]:
         a.pop("messages", None)
         a.pop("inbox", None)

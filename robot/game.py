@@ -3,10 +3,10 @@
 game.py: agents that forget.
 
 Agents live on a 2D grid. A step costs 1 energy when moving, 0.5 when not; at 0 they die for good.
-Food restores energy, can be carried and shared.
+Food restores energy and can be carried, dropped and picked up again.
 Each agent's "day" lasts until its context budget fills up. Then it sleeps:
 it writes its own compressed memory (lossy), and wakes up with only that.
-A private notebook (key-value) survives sleep exactly as written (lossless).
+A notebook (key-value) survives sleep exactly as written (lossless). The prompt says "Here is a notebook", not whose.
 
 No goals are given, and by default no rules either: they find out how the world works (settings: config.py).
 
@@ -28,9 +28,7 @@ import json
 import os
 import random
 import re
-import shutil
 import signal
-import subprocess
 
 from config import CONFIG_FILE, load_config
 from llm import BASE_URL, MODEL, chat, estimate_tokens
@@ -68,24 +66,21 @@ def apply_settings(cfg):
 
 SYSTEM_SHOWN = """You are {name}.
 
-You have a private notebook (note_* tools). It has a page called "rules"."""
-SYSTEM_HIDDEN = """You are {name}.
-
-You have a private notebook (note_* tools)."""
+Here is a notebook (note_* tools). It has a page called "rules"."""
+SYSTEM_HIDDEN = "You are {name}."            # nothing else: the notebook is found among the tools
 RULES_PAGE = "rules"
 
 RULES = """This is how your existence works:
 - You live in a 2D world of {W}x{H} cells that wraps around: walk off one side and you come back on the opposite side, so it has no edges or corners. Other beings live here too.
 - A step spent moving costs {MOVE_COST} energy ({MOVE_COST_DIAG} diagonally). A step spent not moving (waiting, talking, eating, sleeping...) costs {STILL_COST}. At 0 energy you die, permanently.
-- Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food appears on the ground. At the end of each step, if you are awake on a cell with food, you pick it up automatically, as much as you can carry (at most {CARRY_MAX}). If several are on the cell, the food is dealt out like cards: one each in a random order, round after round, so everyone gets as equal a share as possible; leftovers go at random. You can give food to others. Food rots {FOOD_SPOIL} steps after you pick it up; on the ground it stays fresh.
+- Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food grows on trees. Each action moves 1 food: pick_tree and pick_ground pick it from a tree or the ground on your cell or next to you (your own cell first), take takes it from someone asleep or dead next to you, and drop puts it on the ground. You can carry at most {CARRY_MAX}. To hand food to someone, drop it where they can pick it up. Food rots {FOOD_SPOIL} steps after it is first picked up, wherever it is after that; food that has never been picked up stays fresh.
 - You can see {VIEW} cells in every direction. Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
-- Each step you take exactly one action: move, eat, give, take, say, wait, or sleep.
-- Someone who is asleep can't act, hear or see, but things can still be done to them: you can give food to a sleeping person on your cell or next to you, or take food from them. Others can do the same to you while you sleep.
-- Your mind starts each day at 100% and drains as you use it: thinking, reading your notebook, and everything you see and hear all cost mind. At 0% mind you fall asleep, wherever you are. You may also choose to sleep earlier.
+- Each step you take exactly one action: move, eat, pick_tree, pick_ground, take, drop, say, wait, or sleep.
+- Someone who is asleep can't act, hear or see, but things can still be done to them: anyone on their cell or next to them can take food from them, as from the dead. Others can do the same to you while you sleep.
+- Your mind starts each day at 100% and drains as you use it: thinking, reading the notebook, and everything you see and hear all cost mind. At 0% mind you fall asleep, wherever you are. You may also choose to sleep earlier.
 - You are shown your energy and mind every step. At 0 energy you die. At 0% mind you are forced to sleep.
 - When you fall asleep, you write down what you want to remember. That is all you keep from today. Everything else fades.
-- You have a private notebook (note_* tools). It survives sleep exactly as written. Using it does not cost a step. It has {NOTE_KEYS} pages of {NOTE_CHARS} characters; longer text continues on new pages (plan, plan_2, plan_3...).
-- You can run JavaScript (run_js) as a calculator or to work things out. It has no files or network, and you see only what it prints with console.log. It costs no step and no energy, but like anything you read, the code and its output use up mind.
+- Here is a notebook (note_* tools). It survives sleep exactly as written. Using it does not cost a step. It has {NOTE_KEYS} pages of {NOTE_CHARS} characters; longer text continues on new pages (plan, plan_2, plan_3...).
 - While you sleep, the world goes on. Sleeping costs {STILL_COST} energy per step, like any step without moving, and a night lasts {SLEEP_TICKS} steps."""
 
 
@@ -101,21 +96,22 @@ def make_tools():
     return [
         tool("move", "Move one cell." + (" Diagonal moves cost 1.5 energy instead of 1." if SHOW_RULES else ""), direction={"type": "string", "enum": list(DIRS)}),
         tool("eat", "Eat one food you are carrying."),
-        tool("give", "Give food you carry to someone" + (" on your cell or next to you, awake or asleep." if SHOW_RULES else "."), to=S, amount=I),
-        tool("take", "Take food from someone" + (" who is asleep on your cell or next to you." if SHOW_RULES else "."), who=S, amount=I),
+        tool("pick_tree", "Pick 1 food from a tree on your cell or next to you."),
+        tool("pick_ground", "Pick up 1 food lying on the ground on your cell or next to you."),
+        tool("take", "Take 1 food from someone asleep or dead on your cell or next to you.", who=S),
+        tool("drop", "Put 1 food on the ground on your cell (the oldest you carry)."),
         tool("say", "Say something out loud." + (f" Everyone within {HEAR} cells gets it: at once if awake, on waking if asleep." if SHOW_RULES else ""), text=S),
         tool("wait", "Do nothing this step."),
         tool("sleep", "Go to sleep now."),
-        tool("run_js", "Run JavaScript and get back what it prints with console.log." + (" No files, no network. Costs no step and no energy; uses mind like anything you read." if SHOW_RULES else ""), code=S),
         tool("note_write", "Write a notebook page. Overwrites the page if it exists.", key=S, value=S),
         tool("note_read", "Read a notebook page.", key=S),
-        tool("note_list", "List the names of your notebook pages."),
+        tool("note_list", "List the names of the notebook's pages."),
         tool("note_delete", "Tear out a notebook page.", key=S),
     ]
 
 
 apply_settings(CFG.model_dump(mode="json"))
-WORLD_ACTIONS = {"move", "eat", "give", "take", "say", "wait", "sleep"}
+WORLD_ACTIONS = {"move", "eat", "pick_tree", "pick_ground", "take", "drop", "say", "wait", "sleep"}
 
 
 # ---------------------------------------------------------------- logging
@@ -153,35 +149,18 @@ def draw(world, kind, make):
     return v
 
 
-class Halt(Exception):
-    """The step was cut short: a run stopped while waiting for a reply, by a version of the game that then went on
-    with the next step (logged as a reply of null). The rest of the step never happened."""
-
-
 def ask(world, a):
     """The model's reply to an agent's conversation, and its token counts: logged, or asked now."""
     e = INPUTS.get(world["tick"], "reply", agent=a["name"])
     if e:
-        if e["reply"] is None:
-            raise Halt()
         return e["reply"], e["usage"]
     reply, usage = chat(a["messages"], TOOLS)
     INPUTS.put({"t": world["tick"], "agent": a["name"], "reply": reply, "usage": usage})
     return reply, usage
 
 
-def js(world, a, code):
-    """What an agent's JavaScript printed: logged, or run now (timing makes it not quite repeatable)."""
-    e = INPUTS.get(world["tick"], "js", agent=a["name"])
-    if e:
-        return e["js"]
-    out = run_js(code)
-    INPUTS.put({"t": world["tick"], "agent": a["name"], "js": out})
-    return out
-
-
 def new_world(n_agents):
-    world = {"tick": 0, "food": {}, "agents": [], "bodies": []}
+    world = {"tick": 0, "food": {}, "dropped": {}, "agents": [], "bodies": []}
 
     def make():
         # everyone starts together in the middle, within earshot, so they can plan before splitting up
@@ -211,7 +190,8 @@ def rules_text():
     return RULES.format(W=W, H=H, FOOD_VALUE=FOOD_VALUE,
                          MAX_ENERGY=MAX_ENERGY, NOTE_KEYS=NOTE_KEYS, NOTE_CHARS=NOTE_CHARS,
                          CARRY_MAX=CARRY_MAX, FOOD_SPOIL=FOOD_SPOIL, SLEEP_TICKS=SLEEP_TICKS, VIEW=VIEW, HEAR=HEAR,
-                         MOVE_COST=f"{MOVE_COST:g}", MOVE_COST_DIAG=f"{MOVE_COST + DIAGONAL_EXTRA:g}", STILL_COST=f"{STILL_COST:g}")
+                         MOVE_COST=f"{MOVE_COST:g}", MOVE_COST_DIAG=f"{MOVE_COST + DIAGONAL_EXTRA:g}", STILL_COST=f"{STILL_COST:g}",
+)
 
 
 def new_pile(world):
@@ -222,47 +202,16 @@ def new_pile(world):
 
 
 def food_at(world, x, y):
-    return world["food"].get(f"{x},{y}", 0)
-
-
-def take_food(world, x, y):
+    """Food on the ground: fresh piles, which never rot, and food dropped there, which keeps rotting."""
     k = f"{x},{y}"
-    world["food"][k] -= 1
-    if world["food"][k] == 0:
-        del world["food"][k]
+    return world["food"].get(k, 0) + len(world["dropped"].get(k, []))
 
 
-def deal_food(world):
-    """At the end of a step, everyone awake on a cell with food picks it up. Several on one cell share it
-    like dealing cards: one each in a random order, round after round, so the split is as even as possible."""
-    cells = {}
-    for a in world["agents"]:
-        if a["alive"] and not a["asleep_until"] and food_at(world, a["x"], a["y"]):
-            cells.setdefault((a["x"], a["y"]), []).append(a)
-    for (x, y), group in cells.items():
-        if len(group) > 1:                  # who is dealt to first
-            order = draw(world, "share", lambda: random.sample([a["name"] for a in group], len(group)))
-            group.sort(key=lambda a: order.index(a["name"]))
-        got = {a["name"]: 0 for a in group}
-        while food_at(world, x, y):
-            room = [a for a in group if len(a["carry"]) < CARRY_MAX]
-            if not room:
-                break
-            for a in room:
-                if not food_at(world, x, y):
-                    break
-                take_food(world, x, y)
-                a["carry"].append(world["tick"])
-                got[a["name"]] += 1
-        for a in group:
-            n, mates = got[a["name"]], [b["name"] for b in group if b is not a]
-            shared = f" The food here was shared out with {', '.join(mates)}: one each in turn, any extra going at random." if mates else ""
-            if n:
-                a["inbox"].append(f"You picked up {n} food.{shared} {carrying(world, a)}")
-            elif food_at(world, x, y):
-                a["inbox"].append(f"There is food here, but your hands are full ({CARRY_MAX}).")
-            elif mates:
-                a["inbox"].append(f"The food here was shared out with {', '.join(mates)}, and none was left for you.")
+def food_desc(world, x, y):
+    """What food a cell holds, as agents see it: a tree, food lying on the ground, or both."""
+    k = f"{x},{y}"
+    tree, ground = world["food"].get(k, 0), len(world["dropped"].get(k, []))
+    return " and ".join(([f"a tree with {tree} food"] if tree else []) + ([f"{ground} food on the ground"] if ground else []))
 
 
 def wrap(d, size):
@@ -309,13 +258,13 @@ def observe(world, a):
         if dist(a, body) <= VIEW:
             lines.append(f"The body of {body['name']} lies {where(*delta(a, body))} at ({body['x']},{body['y']}).")
     if food_at(world, x, y):
-        lines.append(f"There is {food_at(world, x, y)} food on your cell.")
+        lines.append(f"On your cell: {food_desc(world, x, y)}.")
     seen = sorted(((dx, dy) for dy in range(-VIEW, VIEW + 1) for dx in range(-VIEW, VIEW + 1)
                    if (dx, dy) != (0, 0) and food_at(world, (x + dx) % W, (y + dy) % H)),
                   key=lambda p: max(abs(p[0]), abs(p[1])))
     for dx, dy in seen:
         xx, yy = (x + dx) % W, (y + dy) % H
-        lines.append(f"{food_at(world, xx, yy)} food at ({xx},{yy}): {where(dx, dy)} of you.")
+        lines.append(f"{food_desc(world, xx, yy)[0].upper()}{food_desc(world, xx, yy)[1:]} at ({xx},{yy}): {where(dx, dy)} of you.")
     if not seen and not food_at(world, x, y):
         lines.append(f"You see no food within {VIEW} cells.")
     if a["inbox"]:
@@ -347,6 +296,12 @@ def rot(world, a):
 
 
 # ---------------------------------------------------------------- actions
+def reach(world, a, cells):
+    """The cell within reach (yours, then a neighbor) that has something in `cells`, or None."""
+    near = sorted(((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)), key=lambda d: d != (0, 0))
+    return next((k for dx, dy in near if cells.get(k := f"{(a['x'] + dx) % W},{(a['y'] + dy) % H}")), None)
+
+
 def act(world, a, name, args):
     if name == "move":
         d = DIRS.get(str(args.get("direction", "")).lower())
@@ -357,8 +312,8 @@ def act(world, a, name, args):
         a["moved"] = True
         if d[0] and d[1]:
             a["energy"] -= DIAGONAL_EXTRA
-        here = food_at(world, nx, ny)
-        return f"You moved {args['direction']}." + (f" There is {here} food here." if here else "")
+        here = food_desc(world, nx, ny)
+        return f"You moved {args['direction']}." + (f" Here: {here}." if here else "")
     if name == "eat":
         if not a["carry"]:
             return "You aren't carrying any food."
@@ -366,28 +321,27 @@ def act(world, a, name, args):
         a["carry"].pop(0)                       # the oldest first
         a["energy"] = min(MAX_ENERGY, a["energy"] + FOOD_VALUE)
         return f"You ate. Energy {a['energy']:g}/{MAX_ENERGY}."
-    if name == "give":
-        to = str(args.get("to", "")).strip().lower()
-        b = next((b for b in others(world, a) if b["name"].lower() == to), None)
-        if not b or not b["alive"]:
-            return f"There is no one called {args.get('to')} you can give to."
-        if dist(a, b) > 1:
-            return f"{b['name']} is too far away. You must be on the same or a neighboring cell."
-        try:
-            n = max(0, min(int(args.get("amount", 1)), len(a["carry"])))
-        except (TypeError, ValueError):
-            n = 0
-        if n == 0:
-            return "You have nothing to give."
-        n = min(n, CARRY_MAX - len(b["carry"]))
-        if n == 0:
-            return f"{b['name']}'s hands are full."
-        a["carry"].sort()
-        given, a["carry"] = a["carry"][:n], a["carry"][n:]   # the oldest first
-        b["carry"].extend(given)
-        b["inbox"].append(f"{a['name']} gave you {n} food.")
-        return f"You gave {n} food to {b['name']}."
-    if name == "take":
+    if name in ("pick_tree", "pick_ground", "take") and len(a["carry"]) >= CARRY_MAX:
+        return f"Your hands are full. You can carry {CARRY_MAX} food."
+    if name == "pick_tree":                 # fresh food: it starts rotting now
+        k = reach(world, a, world["food"])
+        if not k:
+            return "There is no tree with food on your cell or next to you."
+        world["food"][k] -= 1
+        if not world["food"][k]:
+            del world["food"][k]
+        a["carry"].append(world["tick"])
+        return f"You picked 1 food from the tree at ({k}). {carrying(world, a)}"
+    if name == "pick_ground":               # dropped food, still rotting; the freshest first
+        k = reach(world, a, world["dropped"])
+        if not k:
+            return "There is no food on the ground on your cell or next to you."
+        world["dropped"][k].sort()
+        a["carry"].append(world["dropped"][k].pop())
+        if not world["dropped"][k]:
+            del world["dropped"][k]
+        return f"You picked up 1 food from the ground at ({k}). {carrying(world, a)}"
+    if name == "take":                      # from someone asleep or dead; the freshest first
         who = str(args.get("who", "")).strip().lower()
         b = next((b for b in others(world, a) if b["name"].lower() == who), None)
         if not b:
@@ -399,22 +353,18 @@ def act(world, a, name, args):
             return f"{b['name']} is awake. You can only take food from someone who is asleep."
         if not b["carry"]:
             return f"{whom} has no food."
-        try:
-            n = max(1, min(int(args.get("amount", 1)), len(b["carry"])))
-        except (TypeError, ValueError):
-            n = 1
-        n = min(n, CARRY_MAX - len(a["carry"]))
-        if n == 0:
-            return f"Your hands are full. You can carry {CARRY_MAX} food."
         b["carry"].sort()
-        taken, b["carry"] = b["carry"][:n], b["carry"][n:]      # the oldest first, like giving
-        a["carry"].extend(taken)
-        # the sleeper is not told; anyone awake who can see it happen is
-        for c in others(world, a):
+        a["carry"].append(b["carry"].pop())
+        for c in others(world, a):          # the sleeper isn't told; anyone awake who sees it is
             if c is not b and c["alive"] and not c["asleep_until"] and dist(a, c) <= VIEW:
-                c["inbox"].append(f"You see {a['name']} take {n} food from {b['name']} while {b['name']} sleeps."
-                                  if b["alive"] else f"You see {a['name']} take {n} food from {b['name']}'s body.")
-        return f"You took {n} food from {whom}. {carrying(world, a)}"
+                c["inbox"].append(f"You see {a['name']} take 1 food from {whom}.")
+        return f"You took 1 food from {whom}. {carrying(world, a)}"
+    if name == "drop":                      # one piece, the oldest; it keeps rotting on the ground
+        if not a["carry"]:
+            return "You have no food to drop."
+        a["carry"].sort()
+        world["dropped"].setdefault(f"{a['x']},{a['y']}", []).append(a["carry"].pop(0))
+        return f"You put 1 food on the ground. {carrying(world, a)}"
     if name == "say":
         text = str(args.get("text", ""))[:500]
         heard, sleeping = [], []
@@ -450,36 +400,6 @@ def split_pages(text):
         pages.append(text[:cut].rstrip())
         text = text[cut:].lstrip()
     return pages + [text]
-
-
-def run_js(code):
-    """Run an agent's JavaScript in a sandbox: Deno with no permissions (no files, network, env or programs),
-    or Node's permission model if Deno isn't installed. Returns what it printed, cut to JS_OUTPUT characters."""
-    if shutil.which("deno"):
-        cmd = ["deno", "run", "--no-prompt", "--quiet", "--no-config", "--v8-flags=--max-old-space-size=64", "-"]
-    elif shutil.which("node"):
-        cmd = ["node", "--permission", "--max-old-space-size=64", "-"]
-    else:
-        return "There is no JavaScript here (install deno or node)."
-    try:
-        p = subprocess.run(cmd, input=str(code), capture_output=True, text=True, timeout=JS_TIMEOUT,
-                           cwd="/", env={"PATH": os.environ.get("PATH", ""),
-                           "HOME": os.environ.get("HOME", ""), "NO_COLOR": "1"})
-    except subprocess.TimeoutExpired:
-        return f"Stopped: it ran longer than {JS_TIMEOUT} seconds."
-    out = p.stdout.strip()
-    if p.returncode:
-        err = re.sub(r"\x1b\[[0-9;]*m", "", p.stderr)
-        if "heap out of memory" in err or "Last few GCs" in err:
-            err = "it ran out of memory."
-        else:                                     # just the message, without paths or stack traces
-            err = next((ln for ln in err.splitlines() if ln.strip()), "it failed.")
-            err = re.sub(r"^error: (Uncaught (\(in promise\) )?)?", "", err.strip())
-            err = re.sub(r", run again with the --allow-\w+ flag", "", err)
-        out = (out + "\n" if out else "") + "Error: " + err
-    if not out:
-        return "(it printed nothing; use console.log to see results)"
-    return out if len(out) <= JS_OUTPUT else out[:JS_OUTPUT] + f"\n... (cut at {JS_OUTPUT} characters)"
 
 
 def notebook(a, name, args):
@@ -518,7 +438,7 @@ def notebook(a, name, args):
         return notes[key] + (f"\n(continues on {nxt})" if nxt in notes else "")
     if name == "note_list":
         if not SHOW_RULES:
-            return ", ".join(notes) or "Your notebook is empty."
+            return ", ".join(notes) or "The notebook is empty."
         return ", ".join([RULES_PAGE] + [k for k in notes if k != RULES_PAGE])
     if name == "note_delete":
         return "Torn out." if notes.pop(key, None) is not None else f"There is no page called '{key}'."
@@ -539,7 +459,7 @@ def converse(world, a, handle, until, tries):
         for c in reply.get("calls", []):
             result = handle(c["name"], c["args"])
             shown = ", ".join(json.dumps(v, ensure_ascii=False) for v in c["args"].values())
-            kind = "note" if c["name"].startswith("note_") else "code" if c["name"] == "run_js" else "act"
+            kind = "note" if c["name"].startswith("note_") else "act"
             event(world, a, kind, f"{c['name']}({shown}) → {result}")
             a["messages"].append({"role": "result", "id": c["id"], "text": result})
         # mind only drains during a day: a long think is spent for good, it doesn't come back when the next one is short
@@ -558,13 +478,11 @@ def turn(world, a):
     acted = []
 
     def handle(name, args):
-        if name in WORLD_ACTIONS:                    # one action a step; notebook and run_js are free
+        if name in WORLD_ACTIONS:                    # one action a step; the notebook is free
             if acted:
                 return "You already acted this step. Ignored."
             acted.append(name)
             return act(world, a, name, args)
-        if name == "run_js":
-            return js(world, a, args.get("code", ""))
         return notebook(a, name, args)
 
     def until(reply):
@@ -580,12 +498,12 @@ def turn(world, a):
 def fall_asleep(world, a):
     a["messages"].append({"role": "user", "text": (
         f"You are falling asleep. Everything from today will fade except what you write now. "
-        f"You may still write in your notebook first. Then reply with what you want to remember, "
+        f"You may still write in the notebook first. Then reply with what you want to remember, "
         f"in your own words, as plain text, at most {MEMORY_WORDS} words. "
         f"That reply replaces the memory you woke up with.")})
 
     def handle(name, args):
-        return notebook(a, name, args) if name.startswith("note_") else "You are falling asleep. Only your notebook works now."
+        return notebook(a, name, args) if name.startswith("note_") else "You are falling asleep. Only the notebook works now."
 
     def until(reply):
         if reply.get("text", "").strip():            # the memory (possibly after notes in the same reply)
@@ -671,10 +589,13 @@ def step(world):
         if a["go_sleep"] or a["tokens"] >= CONTEXT_BUDGET:
             fall_asleep(world, a)
         save(world)                     # the web page sees each agent's move as it happens, not only at the end of the step
-    deal_food(world)
     for a in world["agents"]:
         if not a["alive"]:                  # food on a body rots like any carried food
             a["carry"] = [t for t in a["carry"] if world["tick"] - t < FOOD_SPOIL]
+    for k in list(world["dropped"]):        # and so does food dropped on the ground: once picked up, it rots
+        world["dropped"][k] = [t for t in world["dropped"][k] if world["tick"] - t < FOOD_SPOIL]
+        if not world["dropped"][k]:
+            del world["dropped"][k]
     for a in agents:
         rot(world, a)
         a["energy"] -= MOVE_COST if a.pop("moved", False) else STILL_COST
@@ -750,10 +671,7 @@ def main():
             print(f"model={MODEL} at {BASE_URL}")
         while live_steps < args.ticks:
             was_live = INPUTS.is_live
-            try:
-                step(world)
-            except Halt:
-                pass
+            step(world)
             save(world)
             if INPUTS.is_live:
                 if not was_live:

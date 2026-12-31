@@ -39,8 +39,6 @@ class Config(BaseModel):
     HEIR_DELAY: tuple[int, int] | None = Field((10, 20), description="steps after a death before a newcomer wakes with the notebook; null = never")
     MAX_ALIVE: int = Field(3, description="most agents alive at once; a newcomer waits for room")
     INNER_CALLS: int = Field(6, description="most model calls in one step (notebook and code are free, acting ends the step)")
-    JS_TIMEOUT: int | float = Field(5, description="seconds a run_js call may take")
-    JS_OUTPUT: int = Field(2000, description="characters of run_js output an agent gets back")
     SHOW_RULES: bool = Field(False, description="tell the agents the rules (a read-only rules page and tool descriptions) or nothing")
     NAMES: list[str] = Field(["Ada", "Bo", "Cy", "Dee", "Eli", "Fay", "Gus", "Hal"], description="names for the first agents")
     MORE_NAMES: list[str] = Field(["Ivy", "Jo", "Kai", "Lu", "Mo", "Ned", "Ola", "Pim", "Quin", "Rue", "Sol", "Tam", "Uma",
