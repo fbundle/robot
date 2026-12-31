@@ -12,7 +12,7 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 
 ## How the world works (hidden from the agents)
 
-- **World:** a 64×64 grid. It wraps around like a torus: walk off one side and you come back on the other, so there are no edges or corners. Several agents can stand on the same cell. Walking across takes about 2.5 days. The first agents start together in the middle. Each agent sees 3 cells in every direction (a 7×7 square), but its voice carries only 2 cells (5×5). Anyone in range who is asleep finds the words when they wake, so talking to a sleeper works like leaving a note.
+- **World:** a 64×64 grid. It wraps around like a torus: walk off one side and you come back on the other, so there are no edges or corners. Several agents can stand on the same cell. Walking across takes about 2.5 days. The first agents start together in the middle. Each agent sees 5 cells in every direction (an 11×11 square), but its voice carries only 2 cells (5×5). Anyone in range who is asleep finds the words when they wake, so talking to a sleeper works like leaving a note.
 - **Energy:** a step spent moving costs 1 energy (1.5 diagonally); a step spent not moving, including sleeping, costs 0.5. At 0 the agent dies. One food restores 40 energy (max 60; agents start with 40). Food grows on trees: trees with 2–4 food appear over time, and their food stays fresh. Food rots 50 steps after it's first picked up, wherever it is after that: in hand, dropped on the ground, or on a body.
 - **Food actions**, each moving 1 food: `pick_tree` (from a tree on your cell), `pick_ground` (food lying on the ground on your cell, the freshest first), `take(who)` (from someone asleep or dead on your cell, the freshest first; death is sleeping forever) and `drop` (onto the ground, the oldest you carry). Up to 5 carried. Agents see trees and dropped food separately. A sleeper isn't told when food is taken; anyone awake who sees it is.
 - **Actions:** one per step: `move` (8 directions), `eat`, `pick_tree`, `pick_ground`, `take`, `drop`, `say`, `wait` or `sleep`.
@@ -30,11 +30,11 @@ Every setting is a field of the pydantic model `Config` in `config.py`, with its
 |---|---|---|
 | `AGENTS` | 3 | agents in a new world (at most `MAX_ALIVE`) |
 | `W`, `H` | 64, 64 | world size (wraps around) |
-| `VIEW`, `HEAR` | 3, 2 | how many cells away an agent sees / is heard |
+| `VIEW`, `HEAR` | 5, 2 | how many cells away an agent sees / is heard |
 | `START_ENERGY`, `MAX_ENERGY` | 40, 60 | energy at birth / the most it can hold |
 | `MOVE_COST`, `DIAGONAL_EXTRA`, `STILL_COST` | 1, 0.5, 0.5 | energy per step moving / extra for a diagonal / not moving or asleep |
 | `FOOD_VALUE` | 40 | energy one food restores |
-| `FOOD_START`, `FOOD_MAX`, `FOOD_SPAWN`, `FOOD_PILE` | 15, 30, 0.1, [2, 4] | food spots at the start / most spots at once / chance of a new spot each step / food per spot |
+| `FOOD_START`, `FOOD_MAX`, `FOOD_SPAWN`, `FOOD_PILE` | 15, 30, 0.05, [2, 4] | food spots at the start / most spots at once / chance of a new spot each step / food per spot |
 | `CARRY_MAX`, `FOOD_SPOIL` | 5, 50 | food an agent can carry / steps until carried food rots |
 | `CONTEXT_BUDGET`, `TIRED_AT` | 20000, [0.7, 0.85] | tokens of mind per day / when the tired notices come |
 | `HUNGRY_AT` | [20, 10] | energy at or below which `You are hungry.` / `You are starving.` comes |

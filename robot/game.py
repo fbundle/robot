@@ -76,9 +76,9 @@ RULES = """This is how your existence works:
 - Eating one food restores {FOOD_VALUE} energy (max {MAX_ENERGY}). Food grows on trees. Each action moves 1 food: pick_tree and pick_ground pick it from a tree or the ground on your cell, take takes it from someone asleep or dead on your cell, and drop puts it on the ground. You can carry at most {CARRY_MAX}. To hand food to someone, drop it where they can pick it up. Food rots {FOOD_SPOIL} steps after it is first picked up, wherever it is after that; food that has never been picked up stays fresh.
 - You can see {VIEW} cells in every direction. Your voice carries {HEAR} cells: those that close who are awake hear you at once; those asleep find your words when they wake.
 - Each step you take exactly one action: move, eat, pick_tree, pick_ground, take, drop, say, wait, or sleep.
-- Someone who is asleep can't act, hear or see, but things can still be done to them: anyone on their cell or next to them can take food from them, as from the dead. Others can do the same to you while you sleep.
+- Someone who is asleep can't act, hear or see, but things can still be done to them: anyone on their cell can take food from them, as from the dead. Others can do the same to you while you sleep.
 - Your mind starts each day at 100% and drains as you use it: thinking, reading the diary, and everything you see and hear all cost mind. At 0% mind you fall asleep, wherever you are. You may also choose to sleep earlier.
-- You are shown your energy and mind every step. At 0 energy you die. At 0% mind you are forced to sleep.
+- You never see your energy or mind as numbers. You feel hungry when energy runs low and starving when it is nearly gone; you feel tired when your mind runs low. At 0 energy you die. At 0% mind you are forced to sleep.
 - When you fall asleep, you write down what you want to remember. That is all you keep from today. Everything else fades.
 - Here is a diary (diary_* tools). It survives sleep exactly as written. Using it does not cost a step. It has {DIARY_PAGES} pages of {DIARY_CHARS} characters; longer text continues on new pages (plan, plan_2, plan_3...).
 - While you sleep, the world goes on. Sleeping costs {STILL_COST} energy per step, like any step without moving, and a night lasts {SLEEP_TICKS} steps."""
