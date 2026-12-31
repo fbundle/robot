@@ -20,7 +20,7 @@ AI agents live in a small 2D world. Each agent's "day" lasts until its context w
 
 ## Settings
 
-Every setting is a field of the pydantic model `Config` in `config.py`, with its default and a description. To change a setting, change its default there. The run log records the settings in force, so a continued game uses the new value from the step it starts at: you can change rules between sessions (but not the world size `W`/`H`). Set `SHOW_RULES` to `True` to give the agents a read-only `rules` page and tool descriptions instead of nothing.
+Every setting is a field of the pydantic model `Config` in `config.py`, with its default and a description. A new run starts with these. After that, the settings in force are whatever the run log last recorded: to change the rules of a run already going, stop it and add a settings line to `logs/run.jsonl`, `{"t": <step>, "config": {...all settings...}}`. It takes effect from that point; earlier steps replay as they were (don't change the world size `W`/`H`). Set `SHOW_RULES` to `True` to give the agents a read-only `rules` page and tool descriptions instead of nothing.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -123,24 +123,12 @@ export OPENAI_API_KEY=$DEEPSEEK_API_TOKEN
 export OPENAI_MODEL=deepseek-flash
 ```
 
-Open the web page and control everything from there:
+Run the game with `game.py`, and watch it with `web.py` in another terminal:
 
 ```bash
-uv run robot/web.py           # opens http://127.0.0.1:8001
+uv run robot/game.py --ticks 2000      # plays the run, or starts a new world if there is none
+uv run robot/web.py                    # opens http://127.0.0.1:8001 to watch it
 ```
-
-It starts out waiting. Press **New game** to start a fresh world, or **Continue** to pick up the saved run for more steps, with the current code. See [The web page](#the-web-page).
-
-
-### Without the viewer
-
-`web.py` is the normal way to run things. `game.py` is the game it launches. To run without a screen, for example overnight:
-
-```bash
-uv run robot/game.py --ticks 5000
-```
-
-To look in on a run like that, open `uv run robot/web.py` (it shows "running elsewhere").
 
 Options for `game.py`:
 
@@ -158,14 +146,14 @@ A run only ever goes on: if `logs/run.jsonl` exists, `game.py` replays it and co
 uv run robot/web.py           # opens http://127.0.0.1:8001
 ```
 
-The page starts out waiting; nothing runs until you press a button.
+The page only reads the run log: it shows the run live as `game.py` writes it, and can replay it from the start. It never runs, stops or changes the game. The pill at the top says **live** while `game.py` is writing, otherwise **not running**.
 
 - **The map:** a pixel-art meadow, light and seamless. Each agent is a little character with its own hair, outfit and style (cap, bun, long hair...), faces the way it walks and leaves fading footprints. Food is apples (piles show their size), sleepers lie under a blanket with a floating "z", and a gravestone with a name marks where someone died. Speech appears in bubbles. The map wraps on screen too, so agents near a corner or across the seam still appear together in the middle. Click an agent to select it.
 - **Camera buttons** (top right of the map): **Free** (scroll to zoom, drag to look around), **Everyone** (moves and zooms by itself to keep everyone alive in frame, centered on the middle of the group) and the selected agent's name (follows that agent; chosen automatically when you pick one). Scrolling or dragging switches to Free.
 - **Selecting an agent** outlines its field of view (solid) and how far its voice carries (dashed), filters the feed to it, and switches the camera to follow it. Click it again to let go. `?sel=Ada` in the address preselects one.
-- **Feed:** deaths, newcomers, and what passed between agents: lines another agent actually heard, with who heard them (Ada → Bo, Cy), and food taken from a sleeper or a body (in red). Talking to nobody and movement are left out; movement is on the map. With an agent selected, the feed shows what it said and what was said to it. Tick **Everything** to see all of it, including moves, diary use, code they ran, reasoning and sleep.
-- **Side panel:** the living first, with energy, food carried and when it rots, day, mind left today, diary pages, and whose diary a newcomer inherited; below them the dead, one line each, with who got their diary. The **Mind** tab shows the memory it woke up with and its whole diary.
-- **Buttons:** **Continue** picks up the saved run for as many more steps as you choose, with the current code (even if everyone is dead, since newcomers keep arriving). **Stop** appears while it runs; press **Continue** to carry on. **New game** stops the current run, deletes it, and starts a fresh world with the number of agents and steps you choose. Tick **Keep a copy** in the dialog to move the old run to `robot/runs/<date-time>/` instead. **Replay** shows the whole game again from step 0, one step per second (or faster or slower), with a slider to jump anywhere and the feed rebuilt to match; **Back to live** returns to the running game. **Music** (off by default) plays a calm chiptune made up in your browser, with new tunes every few rounds. **Voice** (off by default) reads aloud what agents say to each other, as it happens, with a different voice for each agent. Only lines another agent heard are spoken. The world doesn't wait for the voice, so if it falls more than a few lines behind, older lines are skipped. Open the page with `?voice=1` to start with it on. **Reasoning** shows or hides their hidden thinking.
+- **Feed:** deaths, newcomers, and what passed between agents: lines another agent actually heard, with who heard them (Ada → Bo, Cy), and food taken from a sleeper or a body (in red). Talking to nobody and movement are left out; movement is on the map. With an agent selected, the feed shows what it said and what was said to it. Tick **Everything** to see all of it, including moves, diary use, reasoning and sleep.
+- **Side panel:** the living first, with energy, food carried and when it rots, day, mind left today, diary pages, and whose diary a newcomer inherited; below them the dead, one line each, with who got their diary. The **Mind** tab shows the memory it woke up with and its whole diary, live or at any step of a replay.
+- **Buttons:** **Replay** shows the whole game again from step 0, one step per second (or faster or slower), with a slider to jump anywhere and the feed rebuilt to match; **Back to live** returns to the running game. **Music** (off by default) plays a calm chiptune made up in your browser, with new tunes every few rounds. **Voice** (off by default) reads aloud what agents say to each other, as it happens, with a different voice for each agent. Only lines another agent heard are spoken. The world doesn't wait for the voice, so if it falls more than a few lines behind, older lines are skipped. Open the page with `?voice=1` to start with it on. **Reasoning** shows or hides their hidden thinking.
 
 Options: `--port 8002`, and `--no-open` to stop it opening the browser.
 

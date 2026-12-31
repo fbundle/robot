@@ -1,5 +1,5 @@
-"""config.py: every setting of the world. To change one, change its default here; the run log records the settings
-in force, so a change takes effect from the step the game next starts at.
+"""config.py: every setting of the world, as a new run starts with them. The run log records the settings in force:
+to change the rules of a run already going, add a settings line to the log ({"t": step, "config": {...}}).
 """
 from pydantic import BaseModel, ConfigDict, Field
 

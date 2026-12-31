@@ -34,7 +34,7 @@
   #replayBar input[type=range] { width: 260px; accent-color: var(--gold); }
   #replayBar span { font-variant-numeric: tabular-nums; min-width: 92px; color: var(--muted); }
   body.replaying header .pill { display: none; }
-  body.replaying #contBtn, body.replaying #stopBtn, body.replaying #newBtn, body.replaying #replayBtn { display: none !important; }
+  body.replaying #replayBtn { display: none !important; }
   #camBar { position: absolute; top: 12px; right: 12px; display: flex; flex-direction: column; background: #fff; border-radius: 10px;
             box-shadow: 0 2px 8px rgba(40, 36, 28, .25); overflow: hidden; z-index: 2; }
   #camBar button { border: 0; border-radius: 0; background: #fff; padding: 7px 12px 7px 10px; display: flex; gap: 8px; align-items: center;
@@ -114,10 +114,7 @@
   <span class="stat" id="model"></span>
   <span class="pill" id="run">waiting</span>
   <span class="spacer"></span>
-  <button id="contBtn" style="display:none" title="Continue the saved run with the current code">Continue</button>
-  <button id="stopBtn" style="display:none" title="Stop the game (the run is saved)">Stop</button>
   <button id="replayBtn" title="Watch the whole game again from the start, one step per second">Replay</button>
-  <button id="newBtn" title="Start over with a fresh world">New game</button>
   <button id="musicBtn" title="Calm background music, made up on the spot in your browser">Music off</button>
   <button id="voiceBtn" title="Read aloud what agents say to each other">Voice off</button>
   <button id="reasonBtn" class="on" title="Show hidden reasoning">Reasoning on</button>
@@ -140,7 +137,7 @@
     </div>
     <div id="hover"></div>
     <div id="legend"><span>🍎 food</span><span>blanket = asleep</span><span>stone = where someone died</span></div>
-    <div id="empty">No world yet.<br><br>Press <b>New game</b> to start one.</div>
+    <div id="empty">No world yet.<br><br>Start one with <code>uv run robot/game.py</code>.</div>
   </section>
   <aside>
     <div id="agents"></div>
@@ -157,16 +154,6 @@
   </aside>
 </main>
 
-<div class="overlay" id="newDialog">
-  <div class="modal">
-    <h2>New game</h2>
-    <p>Stops the current run if there is one, deletes it, and starts a fresh world.</p>
-    <label>Agents <input type="number" id="newAgents" min="1" max="3" value="3"></label>
-    <label>Steps <input type="number" id="newTicks" min="1" value="500"></label>
-    <label style="justify-content:flex-start;color:var(--muted)"><input type="checkbox" id="newKeep" style="width:auto"> Keep a copy of the current run in <code>robot/runs/</code></label>
-    <div class="actions"><button id="newCancel">Cancel</button><button class="primary" id="newGo">Start</button></div>
-  </div>
-</div>
 <div id="notice"></div>
 
 <script>
@@ -211,7 +198,11 @@ async function poll() {
   try {
     const s = await (await fetch('/api/state?offset=' + offset)).json();
     cfg = s.config;
-    if (s.reset) { events = []; $('#feed').innerHTML = ''; for (const k in trails) delete trails[k]; }
+    if (s.reset || (!s.world && world)) {                 // the log was rewound or started over
+      events = []; world = null; $('#feed').innerHTML = ''; $('#agents').innerHTML = '';
+      for (const o of [pos, trails, bubbles]) for (const k in o) delete o[k];
+      $('#empty').style.display = '';
+    }
     offset = s.offset;
     if (replay) { setTimeout(poll, 500); return; }        // the replay owns the screen until it ends
     if (s.world) applyWorld(s.world);
@@ -309,14 +300,9 @@ function renderHeader(s) {
     $('#model').textContent = world.model || '';
   }
   const r = s.run, pill = $('#run');
-  lastRun = r;
-  const running = r.launched && r.running;
-  if (running) { pill.textContent = 'running'; pill.className = 'pill live'; }
-  else if (r.elsewhere) { pill.textContent = 'running elsewhere'; pill.className = 'pill live'; }
-  else if (r.launched && r.exit !== 0 && r.exit !== null) { pill.textContent = 'stopped: ' + (r.last || 'exit ' + r.exit); pill.className = 'pill'; }
-  else { pill.textContent = r.saved ? `waiting · saved at step ${r.saved.tick}` : 'waiting'; pill.className = 'pill'; }
-  $('#stopBtn').style.display = running ? '' : 'none';
-  $('#contBtn').style.display = !running && !r.elsewhere && r.saved ? '' : 'none';   // the dead come back, so any save can go on
+  if (!r.exists) { pill.textContent = 'no run yet: start one with game.py'; pill.className = 'pill'; }
+  else if (r.live) { pill.textContent = 'live'; pill.className = 'pill live'; }
+  else { pill.textContent = r.tick === null ? 'reading the log…' : `not running · step ${r.tick}`; pill.className = 'pill'; }
 }
 
 function renderAgents() {
@@ -350,9 +336,23 @@ function renderMind() {
   const box = $('#mind');
   const a = world && world.agents.find(a => a.name === (sel || world.agents[0].name));
   if (!a) { box.innerHTML = '<p class="muted">No agents yet.</p>'; return; }
-  if (replay) { box.innerHTML = `<p class="muted">The mind view shows the live game. Replays record where everyone was, not what they remembered. ${esc(a.name)} had ${Object.keys(a.diary).length} diary pages at this step.</p>`; return; }
+  if (replay) {                                // the mind as it was at this step of the replay
+    const i = replay.i, want = `${i}/${a.name}`;
+    if (box.dataset.want !== want) {
+      box.dataset.want = want;
+      fetch(`/api/mind?i=${i}&agent=${encodeURIComponent(a.name)}`).then(r => r.json()).then(r => {
+        if (box.dataset.want === want && r.mind) showMind(box, a.name, r.mind);
+      });
+    }
+    return;
+  }
+  box.dataset.want = '';
+  showMind(box, a.name, a);
+}
+
+function showMind(box, name, a) {
   const pages = Object.entries(a.diary);
-  const html = `<h3 style="margin-top:4px">${esc(a.name)}, day ${a.day}</h3>
+  const html = `<h3 style="margin-top:4px">${esc(name)}, day ${a.day}</h3>
     <h3>Memory it woke up with (lossy)</h3><div class="memory">${esc(a.memory || '(nothing yet)')}</div>
     <h3>Diary (lossless) · ${pages.length}/${cfg.DIARY_PAGES} pages</h3>
     ${pages.length ? pages.map(([k, v]) => `<div class="page"><b>${esc(k)}</b><div>${esc(v)}</div></div>`).join('') : '<p class="muted">Empty.</p>'}`;
@@ -913,13 +913,6 @@ function sayNext() {
 document.addEventListener('click', () => { if (needClick) { needClick = false; $('#notice').style.display = 'none'; sayNext(); } });
 
 // ------------------------------------------------------------ controls
-$('#stopBtn').onclick = () => { if (confirm('Stop the run? It is saved, and you can press Continue to pick it up again.')) fetch('/api/stop', {method: 'POST'}); };
-$('#contBtn').onclick = async () => {
-  const n = prompt('Continue the saved run for how many more steps?', lastRun?.ticks || 500);
-  if (n === null) return;
-  const r = await fetch('/api/continue', {method: 'POST', body: JSON.stringify({ticks: +n || 500})});
-  if (!r.ok) notice((await r.json()).error || 'Could not continue.');
-};
 function syncVoiceBtn() {
   $('#voiceBtn').textContent = voiceOn ? 'Voice on' : 'Voice off';
   $('#voiceBtn').classList.toggle('on', voiceOn);
@@ -936,37 +929,11 @@ $('#reasonBtn').onclick = () => {
   $('#reasonBtn').textContent = on ? 'Reasoning on' : 'Reasoning off';
   $('#reasonBtn').classList.toggle('on', on);
 };
-let lastRun = null;
 function notice(text) {
   const n = $('#notice');
   n.textContent = text; n.style.display = 'block';
   setTimeout(() => n.style.display = 'none', 6000);
 }
-$('#newBtn').onclick = () => {
-  if (lastRun) { $('#newAgents').value = lastRun.agents; $('#newTicks').value = lastRun.ticks; }
-  $('#newDialog').classList.add('on');
-};
-$('#newCancel').onclick = () => $('#newDialog').classList.remove('on');
-$('#newGo').onclick = async () => {
-  $('#newGo').disabled = true;
-  $('#newGo').textContent = 'Starting…';
-  try {
-    const r = await fetch('/api/new', {method: 'POST', body: JSON.stringify({agents: +$('#newAgents').value, ticks: +$('#newTicks').value, keep: $('#newKeep').checked})});
-    const res = await r.json();
-    if (!r.ok) { notice(res.error || 'Could not start a new run.'); return; }
-    // forget everything about the old world
-    sayQueue = []; saying = null; clearTimeout(sayTimer); speechSynthesis.cancel();
-    events = []; offset = 0; world = null; sel = null;
-    for (const o of [pos, trails, bubbles]) for (const k in o) delete o[k];
-    $('#feed').innerHTML = ''; $('#agents').innerHTML = ''; $('#feedWho').textContent = 'everyone';
-    $('#empty').style.display = '';
-    $('#newDialog').classList.remove('on');
-    notice(res.saved ? `New game started. The old run is in ${res.saved}/` : 'New game started.');
-  } finally {
-    $('#newGo').disabled = false;
-    $('#newGo').textContent = 'Start';
-  }
-};
 $('#allEvents').onchange = ev => { showAll = ev.target.checked; refilterFeed(); };
 renderCamBar();
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {

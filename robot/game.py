@@ -650,9 +650,9 @@ def main():
         logged["config"] = cfg
         apply_settings(cfg)
 
-    def on_live():                      # the end of the log: today's settings, written down if they're new
+    def on_live():                      # the end of the log; a new run starts with the settings in config.py
         t = world["tick"] if world else 0
-        if logged["config"] != now:
+        if logged["config"] is None:
             INPUTS.put({"t": t, "config": now})
             on_config(now)
         print(f"Replayed the log up to step {t}; going on live." if t else f"A new world, recorded in {RUN_FILE}.")
